@@ -126,17 +126,23 @@ test("responsive live layout, accessible icon controls and native map aspect", a
       await page.setViewportSize({ width, height });
       const layout = await page.evaluate(() => {
         const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-        return { map: rect("#map").toJSON(), instruments: rect(".instruments").toJSON(), sightings: rect(".sightings").toJSON(), squad: rect(".squad").toJSON(), chat: rect(".chat").toJSON(), sidebar: rect(".sidebar").toJSON(), mark: rect(".brand img").toJSON(), ias: getComputedStyle(document.querySelector('[data-value="ias"]')!).fontSize };
+        return { map: rect("#map").toJSON(), instruments: rect(".instruments").toJSON(), sightings: rect(".sightings").toJSON(), squad: rect(".squad").toJSON(), sidebar: rect(".sidebar").toJSON(), mark: rect(".brand img").toJSON(), ias: getComputedStyle(document.querySelector('[data-value="ias"]')!).fontSize };
       });
-      expect(layout.sidebar.width).toBe(width <= 700 ? 78 : width <= 1100 ? 102 : 132);
+      expect(layout.sidebar.width).toBe(width <= 700 ? 72 : width <= 1100 ? 94 : 120);
       expect(layout.mark.width).toBe(width <= 700 ? 45 : 52.5);
-      expect(layout.squad.bottom).toBeLessThanOrEqual(layout.sightings.top);
-      expect(layout.sightings.bottom).toBeLessThanOrEqual(layout.map.top);
-      expect(layout.chat.top).toBeGreaterThanOrEqual(layout.instruments.bottom);
+      expect(layout.squad.bottom).toBeLessThanOrEqual(layout.map.top);
+      expect(await page.locator(".chat, #chat-list").count()).toBe(0);
       if (width >= 701 && width > height) {
-        expect(layout.instruments.left).toBeGreaterThan(layout.map.right - 1);
-        expect(layout.chat.left).toBeGreaterThan(layout.map.right - 1);
-      } else expect(layout.instruments.top).toBeGreaterThanOrEqual(layout.map.bottom);
+        expect(layout.sightings.left).toBeGreaterThanOrEqual(layout.map.right - 1);
+        expect(layout.sightings.left).toBeCloseTo(layout.instruments.left, 0);
+        expect(layout.sightings.width).toBeCloseTo(layout.instruments.width, 0);
+        expect(layout.sightings.bottom).toBeLessThanOrEqual(layout.instruments.top);
+        expect(layout.map.width / (layout.map.width + layout.sightings.width)).toBeGreaterThan(.5);
+      } else {
+        expect(layout.sightings.top).toBeGreaterThanOrEqual(layout.map.bottom);
+        expect(layout.instruments.top).toBeGreaterThanOrEqual(layout.sightings.bottom);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       expect(layout.ias).toBe(width <= 700 ? "32px" : "40px");
       if (width === 1440) expect(await page.locator(".squad table").evaluate(el => getComputedStyle(el).display)).toBe("table");
       if (width === 1024 || width === 390) expect(await page.locator(".squad table").evaluate(el => getComputedStyle(el).display)).toBe("block");
@@ -212,7 +218,7 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     expect(await pilot.locator(".live-contact").count()).toBe(3);
     expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
     expect(calls.some(call => call.page === viewer && call.path === "/map_obj.json")).toBe(false);
-    await waitText(pilot, "#chat-list", "No messages received.");
+    await waitText(pilot, "#sighting-empty", "Waiting for a new English");
     chat.push({ id: 1, msg: "Attack RadioTarget(Plane)! [D4, alt. 4 200 m]", sender: "Scout", enemy: false, mode: "Team" });
     await waitText(pilot, "#sighting-rows", "RadioTarget");
     expect(await pilot.locator("#selected-player").textContent()).toBe("RadioTarget");
@@ -553,6 +559,40 @@ test("automatic game polling, reconnect and squad publishing remain independent"
   expect(requests.every(r => ["/state", "/indicators", "/map_info.json", "/map_obj.json", "/map.img", "/gamechat", "/hudmsg"].includes(r.path))).toBe(true);
 }, 90000);
 
+test("populated sightings reflow within a narrow landscape pane", async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
+  const page = await instance.newPage({ viewport: { width: 1024, height: 768 } });
+  try {
+    await referenceFixtures(page.context());
+    let messages = [{ id: 1, msg: "baseline", sender: "Scout", enemy: false }];
+    await page.route("http://127.0.0.1:8111/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: path === "/gamechat" ? messages : { valid: false }, headers: { "Access-Control-Allow-Origin": "*" } });
+    });
+    await page.goto(origin);
+    await waitText(page, "#sighting-empty", "Waiting for a new English");
+    const player = "LongPilot".repeat(12), aircraft = "LongAircraft".repeat(10);
+    messages = [...messages, { id: 2, msg: `Attack ${player}(${aircraft})! [D4, alt. 4200 m]`, sender: "Scout", enemy: false }];
+    await waitText(page, "#sighting-rows", player);
+    for (const fontSize of ["", "24px"]) {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; }, fontSize);
+      const bounds = await page.evaluate(() => {
+        const panel = document.querySelector(".sightings")!.getBoundingClientRect();
+        const table = document.querySelector(".sightings-table")!.getBoundingClientRect();
+        const cells = [...document.querySelectorAll(".sightings-table td")].map(el => el.getBoundingClientRect());
+        return { panel: panel.toJSON(), table: table.toJSON(), cells: cells.map(r => r.toJSON()), overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, display: getComputedStyle(document.querySelector(".sightings-table")!).display };
+      });
+      expect(bounds.display).toBe("block");
+      expect(bounds.overflow).toBe(false);
+      expect(bounds.table.right).toBeLessThanOrEqual(bounds.panel.right + 1);
+      for (const cell of bounds.cells) {
+        expect(cell.left).toBeGreaterThanOrEqual(bounds.panel.left - 1);
+        expect(cell.right).toBeLessThanOrEqual(bounds.panel.right + 1);
+      }
+    }
+  } finally { await instance.close(); }
+}, 30000);
+
 test("chat is local, incremental and recovers without inventing sightings", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await browser.newContext();
@@ -590,8 +630,7 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   await viewer.goto((await pilot.locator("#invite").getAttribute("href"))!); await openSquad(viewer); await viewer.locator("#enter").click(); await waitText(viewer, "#squad-status", "Connected.");
   await pilot.keyboard.press("Escape");
   await viewer.keyboard.press("Escape");
-  await waitText(pilot, "#chat-list", "Old(P-40)");
-  expect(await pilot.locator("#chat-list time").first().textContent()).toBe("—");
+  await waitText(pilot, "#sighting-empty", "Waiting for local or squad sightings");
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
   await waitText(pilot, "#sighting-empty", "Waiting for local or squad sightings");
   expect(requests.find(r => r.path === "/gamechat")?.cursor).toBe("0");
@@ -602,12 +641,7 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
     { id: 15, msg: "Attack Enemy(Plane)!", sender: "Enemy", enemy: true, mode: "All" });
   await waitText(pilot, "#sighting-rows", "BlazingTiger552");
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(2);
-  expect(await pilot.locator("#chat-list img").count()).toBe(0);
-  expect(await pilot.locator("#chat-list").textContent()).toContain("<img src=x onerror=alert(1)>");
-  expect(await pilot.locator("#chat-list").textContent()).toContain("<Scout>");
-  expect(await pilot.locator("#chat-list").textContent()).toContain("[D4, alt. 4 200 m]");
-  expect(await pilot.locator("#chat-list").textContent()).not.toContain("<color");
-  expect(await pilot.locator("#chat-list").getAttribute("tabindex")).toBe("0");
+  expect(await pilot.locator(".chat, #chat-list").count()).toBe(0);
   expect(requests.some(r => r.path === "/gamechat" && r.cursor === "10")).toBe(true);
   await pilot.getByRole("button", { name: "Canniballistic" }).click();
   expect(await pilot.locator("#selected-grid").textContent()).toBe("D4");
@@ -640,7 +674,6 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   expect(await pilot.locator("#selected-grid").textContent()).toBe("B4");
   expect(await pilot.locator("#selected-reporter").textContent()).toContain("Wing");
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(2);
-  expect(await viewer.locator("#chat-list").textContent()).not.toContain("Canniballistic");
   await waitText(viewer, "#sighting-rows", "Canniballistic");
   expect(sent.join(" ")).not.toContain("Engaging with Canniballistic");
   expect(sent.join(" ")).not.toContain("onerror=alert");
@@ -648,22 +681,18 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   // The rest exercises local resets independently of retained room reports.
   await openSquad(pilot); await pilot.locator("#leave").click();
   failMap = true; failChat = true;
-  await waitText(pilot, "#chat-list", "retrying");
-  expect(await pilot.locator("#chat-list").textContent()).toContain("Previous messages are not current");
-  expect(await pilot.locator("#chat-list").textContent()).toContain("Canniballistic");
-  expect(await pilot.locator("#chat-list time").first().getAttribute("aria-label")).toContain("not game time");
+  await waitText(pilot, "#sighting-empty", "retrying");
   await waitText(pilot, "#map-status", "Retrying");
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(2);
   failMap = false; failChat = false;
-  await pilot.waitForFunction(() => !document.querySelector("#chat-list")?.textContent?.includes("retrying"));
+  await pilot.waitForFunction(() => (document.querySelector("#sighting-empty") as HTMLElement).hidden);
   expect(requests.filter(r => r.path === "/gamechat" && r.cursor === "0").length).toBeGreaterThanOrEqual(2);
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(2);
-  failChat = true; await waitText(pilot, "#chat-list", "retrying");
+  failChat = true; await waitText(pilot, "#sighting-empty", "retrying");
   buffer = [{ id: 1, msg: "Attack Previous(Plane)!", sender: "Scout", enemy: false, mode: "Team" }];
   failChat = false;
-  await waitText(pilot, "#chat-list", "Previous(Plane)");
+  await waitText(pilot, "#sighting-empty", "Waiting for a new English");
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
-  expect(await pilot.locator("#chat-list time").first().textContent()).toBe("—");
   buffer.push({ id: 2, msg: "Attack Fresh(Plane)!", sender: "Scout", enemy: false, mode: "Team" });
   await waitText(pilot, "#sighting-rows", "Fresh");
   expect(profileRequests).toEqual([{ nickname: "Canniballistic" }]);
@@ -688,8 +717,7 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
   await pilot.waitForTimeout(2700);
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
-  expect(await pilot.locator("#chat-list").textContent()).not.toContain("Stale");
-  await waitText(pilot, "#chat-list", "NoMap");
+  expect(await pilot.locator("#sighting-rows").textContent()).not.toContain("Stale");
   expect(requests.every(r => ["/state", "/indicators", "/map_info.json", "/map_obj.json", "/map.img", "/gamechat", "/hudmsg"].includes(r.path))).toBe(true);
   await context.close();
 }, 90000);
@@ -897,7 +925,7 @@ test("public profile opt-out aborts pending results and does not backfill", asyn
     const path = new URL(route.request().url()).pathname;
     return route.fulfill({ json: path === '/gamechat' ? messages : { valid: false }, headers: { 'Access-Control-Allow-Origin': '*' } });
   });
-  await page.goto(origin); await waitText(page, '#chat-list', 'hello');
+  await page.goto(origin); await waitText(page, '#sighting-empty', 'Waiting for a new English');
   messages.push({ id: 2, msg: 'Attack =TAG= Ace_1(Plane)! [D4]', sender: 'Scout', enemy: false });
   await waitText(page, '#selected-stats', 'Looking up');
   expect(requests).toEqual([{ nickname: 'Ace_1' }]);
@@ -943,10 +971,9 @@ test("squad HUD observations relay own counts, deduplicate and reset with map li
     expect(await wing.locator("#kill-count").innerText()).toBe("— KILLS");
     expect(await wing.locator("#kill-count").getAttribute("aria-label")).toContain("unavailable");
     expect(await pilot.locator("#kill-count").getAttribute("role")).toBe("status");
-    expect(await pilot.locator("main .section-head h2").allTextContents()).toEqual(["Squad", "Sightings", "Map", "Instruments", "Chat"]);
+    expect(await pilot.locator("main .section-head h2").allTextContents()).toEqual(["Squad", "Sightings", "Map", "Instruments"]);
     expect(await pilot.locator("main .section-head p, #settings-dialog .dialog-head p").count()).toBe(0);
     expect(await pilot.locator("#feed-status").isVisible()).toBe(true);
-    expect(await pilot.locator("#chat-list time").first().getAttribute("aria-label")).toContain("Undated");
     const styles = await pilot.evaluate(() => ["#kill-count", "#report-count"].map(s => { const e = document.querySelector(s)!; const c = getComputedStyle(e); const r = e.getBoundingClientRect(), parent = e.parentElement!.getBoundingClientRect(); return [c.fontSize, c.fontWeight, c.letterSpacing, c.color, Math.round(parent.right - r.right)]; }));
     expect(styles[0]).toEqual(styles[1]);
     const wrapped = await pilot.evaluate(() => {
@@ -1037,7 +1064,7 @@ test("room relays enriched sightings, own HUD counts, live climb and aircraft re
     });
     for (const page of [pilot, wing, viewer]) await page.goto(origin);
     await waitText(pilot, "#kill-count", "0 KILLS"); await waitText(wing, "#kill-count", "0 KILLS");
-    await waitText(pilot, "#chat-list", "OldTarget");
+    await waitText(pilot, "#sighting-empty", "Waiting for a new English");
     await openSquad(pilot); await pilot.locator("#enter").click(); await waitText(pilot, "#squad-status", "Connected.");
     const invite = (await pilot.locator("#invite").getAttribute("href"))!;
     for (const page of [wing, viewer]) { await page.goto(invite); await openSquad(page); await page.locator("#enter").click(); await waitText(page, "#squad-status", "Connected."); }
@@ -1072,7 +1099,6 @@ test("room relays enriched sightings, own HUD counts, live climb and aircraft re
     for (const page of [pilot, wing, viewer]) await waitText(page, "#sighting-rows", "4,000");
     const incompleteEcho = new Promise<void>(resolve => { notifyIncomplete = resolve; });
     chats.get(pilot)!.push({ id: 3, msg: "Attack Target(Plane)! [D4]", sender: "Pilot", enemy: false });
-    await pilot.waitForFunction(() => (document.querySelector("#chat-list")?.textContent?.match(/Attack Target\(Plane\)!/g) ?? []).length === 2);
     await incompleteEcho; notifyIncomplete = undefined;
     for (const page of [pilot, wing, viewer]) { expect(await page.locator("#sighting-rows tr").count()).toBe(1); expect(await page.locator("#sighting-rows").textContent()).toContain("4,000"); }
     pilotDamage.push({ id: 2, msg: "Pilot (Plane) destroyed VictimOne", enemy: false }, { id: 3, msg: "Wing (Plane) destroyed VictimTwo", enemy: false });
@@ -1123,13 +1149,13 @@ test("prejoin and retry-backfill sightings remain local while later live calls r
       }
       await route.fulfill({ json: url.pathname === "/gamechat" ? [] : { valid: false }, headers: { "Access-Control-Allow-Origin": "*" } });
     });
-    await pilot.goto(origin); await viewer.goto(origin); await waitText(pilot, "#chat-list", "baseline");
+    await pilot.goto(origin); await viewer.goto(origin); await waitText(pilot, "#sighting-empty", "Waiting for a new English");
     messages.push({ id: 2, msg: "Attack PreJoin(Plane)! [D4]", sender: "Scout", enemy: false });
     await waitText(pilot, "#sighting-rows", "PreJoin");
     await openSquad(pilot); await pilot.locator("#enter").click(); await waitText(pilot, "#squad-status", "Connected.");
     await viewer.goto((await pilot.locator("#invite").getAttribute("href"))!);
     await openSquad(viewer); await viewer.locator("#enter").click(); await waitText(viewer, "#squad-status", "Connected.");
-    fail = true; await waitText(pilot, "#chat-list", "retrying");
+    fail = true; await waitText(pilot, "#sighting-empty", "retrying");
     messages.push({ id: 3, msg: "Attack Backfill(Plane)! [D4, alt. 3000 m]", sender: "Scout", enemy: false });
     fail = false; await waitText(pilot, "#sighting-rows", "Backfill");
     messages.push({ id: 4, msg: "Attack Live(Plane)! [D4]", sender: "Scout", enemy: false });

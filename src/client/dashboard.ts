@@ -7,8 +7,8 @@ import { GAME_ORIGIN, watchTelemetry } from "./telemetry.ts";
 import { killIdentity, watchHud } from "./hud.ts";
 import { contactCrop, watchMap } from "./map.ts";
 import type { Contact } from "./map.ts";
-import { mergeSighting, parseSighting, stripGameColors, watchChat } from "./chat.ts";
-import type { ChatMessage, Sighting } from "./chat.ts";
+import { mergeSighting, parseSighting, watchChat } from "./chat.ts";
+import type { Sighting } from "./chat.ts";
 import { addHistory, altitude, bearing, choices, climb, climbAngle, climbUnit, defaults, emptyHistories, preferences, speed, speedUnit, temperature, tempUnit } from "./derived.ts";
 import type { HistoryKey, Preferences } from "./derived.ts";
 
@@ -37,7 +37,6 @@ let stopHud: (() => void) | undefined;
 let hudAvailable = false;
 let hudCounts: ReadonlyMap<string, number> = new Map();
 let chatStatus: "disconnected" | "connecting" | "live" | "retrying" = "disconnected";
-let chatMessages: ChatMessage[] = [];
 const liveReports = new Map<string, Sighting>();
 const localReports = new Map<string, Sighting>();
 const roomReports = new Map<string, Sighting>();
@@ -148,11 +147,11 @@ function renderReports(): void {
   const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.target : undefined;
   const rows = [...liveReports.values()].reverse().sort((a, b) => b.receivedAt - a.receivedAt);
   $("#sighting-rows").innerHTML = rows.map(r => `<tr data-target="${escape(r.key)}"><td><button type="button" data-target="${escape(r.key)}">${escape(r.player)}</button></td><td data-label="Aircraft">${escape(r.aircraft)}</td><td data-label="Location / alt.">${escape(r.grid ?? "Unknown")} · ${r.altitudeM === null ? "Unknown" : `${altitude(r.altitudeM, prefs)} ${prefs.altitude}`}</td><td data-label="Age" data-age="${r.receivedAt}"></td></tr>`).join("");
-  visible("#sighting-empty", rows.length === 0);
-  text("#sighting-empty", selfId ? "Waiting for local or squad sightings."
-    : chatStatus === "disconnected" ? "Game chat disconnected."
+  visible("#sighting-empty", rows.length === 0 || chatStatus !== "live");
+  text("#sighting-empty", chatStatus === "disconnected" ? "Game chat disconnected."
     : chatStatus === "connecting" ? "Connecting to game chat…"
-    : chatStatus === "retrying" ? "Game chat unavailable; retrying for new English named target callouts."
+    : chatStatus === "retrying" ? "Game chat unavailable; retrying for new English named target callouts. Previous sightings may be stale."
+    : selfId ? "Waiting for local or squad sightings."
     : "Waiting for a new English named target callout after connection.");
   visible("#selected-report", !!selectedKey && liveReports.has(selectedKey));
   text("#report-count", `${rows.length} REPORT${rows.length === 1 ? "" : "S"}`);
@@ -213,14 +212,6 @@ function addReport(store: Map<string, Sighting>, report: Sighting): void {
 }
 function clearReports(): void { profiles.clear(); localReports.clear(); roomReports.clear(); selectedKey = null; rebuildReports(); }
 function clearLocalReports(): void { profiles.clear(); localReports.clear(); selectedKey = null; rebuildReports(); }
-function renderChat(): void {
-  const status = chatStatus === "disconnected" ? "Game chat disconnected." : chatStatus === "connecting" ? "Connecting to local game chat…" : chatStatus === "retrying" ? "Chat unavailable; retrying. Previous messages are not current." : "";
-  const messages = chatMessages.map(m => {
-    const time = m.receivedAt === null ? "—" : new Date(m.receivedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-    return `<li><time aria-label="${m.receivedAt === null ? "Undated initial history" : `${escape(time)}, arrival time in Wolf Pack, not game time`}">${escape(time)}</time><b>${escape(m.sender ?? "Unknown")}${m.channel === null ? "" : ` · ${escape(m.channel)}`}</b><span>${escape(stripGameColors(m.msg))}</span></li>`;
-  }).join("");
-  $("#chat-list").innerHTML = (status ? `<li class="chat-status" role="status">${status}</li>` : "") + (messages || (!status ? "<li class=\"chat-status\">No messages received.</li>" : ""));
-}
 function remember(member: Member): void { members.set(member.id, { member, seenAt: performance.now() }); }
 function roomMessage(message: ServerMessage): void {
   // Welcome snapshots contain no sample timestamp. Wait for a fresh update
@@ -307,8 +298,8 @@ function stopGame(): void {
   stopKills();
   stopFeed?.(); stopFeed = undefined;
   stopMap?.(); stopMap = undefined;
-  stopChat?.(); stopChat = undefined; chatStatus = "disconnected"; chatMessages = []; knownMap = null;
-  clearLocalReports(); renderChat();
+  stopChat?.(); stopChat = undefined; chatStatus = "disconnected"; knownMap = null;
+  clearLocalReports();
   own = null; ownAt = 0; histories = emptyHistories(); syncPublishing();
   clearMap("Connecting to the local game map…");
   if (selfId && members.has(selfId)) remember({ ...members.get(selfId)!.member, sample: null });
@@ -351,10 +342,10 @@ function startGame(): void {
   connection("game", "pending", "Connecting");
   text("#feed-status", "Connecting to the local game. Allow loopback access if prompted."); visible("#feed-status", true);
   text("#map-status", "Connecting to the local game map…");
-  chatStatus = "connecting"; renderChat(); renderReports();
+  chatStatus = "connecting"; renderReports();
   stopChat = watchChat(update => {
     const statusChanged = chatStatus !== update.status;
-    chatStatus = update.status; chatMessages = update.messages;
+    chatStatus = update.status;
     if (update.reset) clearLocalReports();
     let reportsChanged = false;
     for (const message of update.fresh) {
@@ -366,7 +357,6 @@ function startGame(): void {
       const { player, aircraft, grid, altitudeM, reporter } = report;
       if (update.relayFresh) squad?.sighting({ player, aircraft, grid, altitudeM, reporter });
     }
-    if (statusChanged || update.fresh.length || update.reset) renderChat();
     if (statusChanged || reportsChanged || update.reset) rebuildReports();
   });
   stopFeed = watchTelemetry(update => {
@@ -475,7 +465,7 @@ window.addEventListener("hashchange", () => {
   if (!squad && !requestedRoom) { roomKey = inviteKey(); updateInviteAction(); }
 });
 connection("squad", "disconnected", "Disconnected");
-renderPublishing(); renderInstruments(); renderSquad(); renderReports(); renderChat();
+renderPublishing(); renderInstruments(); renderSquad(); renderReports();
 startGame();
 setInterval(() => {
   let changed = false;
