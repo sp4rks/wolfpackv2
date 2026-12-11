@@ -1,6 +1,6 @@
 import { statsLookup, statColour, experienceColour } from "./player-stats.ts";
 import { climbSpeedLookup, iasComparison } from "./climb-speed.ts";
-import { createRoomKey, displayName, SAMPLE_LIFETIME_MS } from "../shared/protocol.ts";
+import { createRoomKey, displayName, isRoomKey, SAMPLE_LIFETIME_MS } from "../shared/protocol.ts";
 import type { Member, ServerMessage, Telemetry } from "../shared/protocol.ts";
 import { connectSquad, inviteKey, inviteUrl } from "./squad.ts";
 import { GAME_ORIGIN, watchTelemetry } from "./telemetry.ts";
@@ -24,10 +24,18 @@ const storageKey = "wolfpack-v2-preferences";
 let prefs = { ...defaults };
 try { prefs = preferences(JSON.parse(localStorage.getItem(storageKey) ?? "{}")); } catch { /* storage is optional */ }
 function savePrefs(): void { try { localStorage.setItem(storageKey, JSON.stringify(prefs)); } catch { /* storage is optional */ } }
-let roomKey = inviteKey();
+const squadStorageKey = "wolfpack-v2-squad";
+// Remember only the last joined squad for an explicit rejoin. Storage is
+// optional, and a saved value counts only when it is a well-formed room key.
+function loadSavedRoom(): string | null { try { const key = localStorage.getItem(squadStorageKey); return isRoomKey(key) ? key : null; } catch { return null; } }
+let savedRoom = loadSavedRoom();
+function saveSavedRoom(key: string): void { savedRoom = key; try { localStorage.setItem(squadStorageKey, key); } catch { /* storage is optional */ } }
+function clearSavedRoom(): void { savedRoom = null; try { localStorage.removeItem(squadStorageKey); } catch { /* storage is optional */ } }
+let roomKey = inviteKey() ?? savedRoom;
 // An invite alone is not a request to join. Keep the requested key through
 // failures, but clear it on explicit leave.
 let requestedRoom: string | null = null;
+let connectingSquad = false;
 let squad: ReturnType<typeof connectSquad> | undefined;
 let generation = 0;
 let stopFeed: (() => void) | undefined;
@@ -56,6 +64,7 @@ let histories = emptyHistories();
 const members = new Map<string, { member: Member; seenAt: number }>();
 const enter = $<HTMLButtonElement>("#enter");
 const leave = $<HTMLButtonElement>("#leave");
+const forget = $<HTMLButtonElement>("#forget");
 const invite = $<HTMLAnchorElement>("#invite");
 const profiles = statsLookup(() => updateSelection());
 const lookup = climbSpeedLookup(() => { renderInstruments(); renderSquad(); });
@@ -306,20 +315,21 @@ function stopGame(): void {
   renderInstruments(); renderSquad();
 }
 function disconnect(message = "Disconnected from squad."): void {
-  generation++; const old = squad; squad = undefined; selfId = undefined; members.clear(); published = false; roomKills = undefined; roomReports.clear(); old?.close(); rebuildReports();
+  generation++; connectingSquad = false; const old = squad; squad = undefined; selfId = undefined; members.clear(); published = false; roomKills = undefined; roomReports.clear(); old?.close(); rebuildReports();
   connection("squad", "disconnected", "Disconnected");
   enter.disabled = false; leave.disabled = !requestedRoom;
-  visible("#invite", false); visible("#copy-invite", false); text("#squad-status", message); renderPublishing(); renderSquad();
+  visible("#invite", false); visible("#copy-invite", false); visible("#forget", !!savedRoom); text("#squad-status", message); renderPublishing(); renderSquad();
 }
 function joinRequested(): void {
   if (!requestedRoom || squad) return;
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   const key = requestedRoom, token = ++generation;
+  connectingSquad = true; visible("#forget", false);
   try {
     squad = connectSquad({ roomKey: key, name: prefs.player, onStatus(status) {
       if (token !== generation) return;
-      if (status === "connecting") { connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; text("#squad-status", "Connecting to squad…"); }
-      else if (status === "joined") { connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#invite", true); visible("#copy-invite", true); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
+      if (status === "connecting") { connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; visible("#forget", false); text("#squad-status", "Connecting to squad…"); }
+      else if (status === "joined") { connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
       else disconnect("Squad disconnected. Use Rejoin squad or reconnect to retry.");
     }, onMessage(message) { if (token === generation) { roomMessage(message); if (message.type === "welcome") { syncPublishing(); syncKills(); } } } });
   } catch { disconnect("Could not connect. Check the player name and invite, then retry."); }
@@ -334,6 +344,14 @@ enter.addEventListener("click", () => {
   joinRequested();
 });
 leave.addEventListener("click", () => { requestedRoom = null; disconnect(); });
+forget.addEventListener("click", () => {
+  const forgotten = savedRoom;
+  clearSavedRoom(); requestedRoom = null; leave.disabled = true;
+  if (forgotten && inviteKey() === forgotten) { const url = new URL(location.href); url.hash = ""; history.replaceState(null, "", `${url.pathname}${url.search}`); }
+  roomKey = inviteKey() ?? savedRoom;
+  updateInviteAction();
+  text("#squad-status", "Saved squad forgotten.");
+});
 $("#copy-invite").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(invite.href); text("#squad-status", "Invite copied. Share it privately."); }
   catch { text("#squad-status", "Copy unavailable. Use the invite link instead."); }
@@ -459,10 +477,16 @@ squadForm.addEventListener("submit", event => {
 function updateInviteAction(): void {
   enter.textContent = roomKey ? "Join squad" : "Create squad";
   $("#open-squad span").textContent = roomKey ? "Join squad" : "Squad";
+  visible("#forget", !squad && !connectingSquad && !!savedRoom);
 }
 updateInviteAction();
+if (savedRoom && !inviteKey()) text("#squad-status", "Saved squad ready. Select Join squad to reconnect.");
 window.addEventListener("hashchange", () => {
-  if (!squad && !requestedRoom) { roomKey = inviteKey(); updateInviteAction(); }
+  if (!squad && !requestedRoom) {
+    roomKey = inviteKey() ?? savedRoom;
+    updateInviteAction();
+    if (savedRoom && !inviteKey()) text("#squad-status", "Saved squad ready. Select Join squad to reconnect.");
+  }
 });
 connection("squad", "disconnected", "Disconnected");
 renderPublishing(); renderInstruments(); renderSquad(); renderReports();

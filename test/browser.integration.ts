@@ -22,7 +22,7 @@ test("squad sidebar popover is bounded, dismissible, and saves only its own pref
     await page.goto(origin);
     expect(await page.locator(".squad > *").evaluateAll(els => els.map(el => el.className))).toEqual(["section-head", "table-wrap"]);
     expect(await page.locator(".squad .section-head").innerText()).toContain("Squad");
-    expect(await page.locator(".sidebar #squad-popover #enter, .sidebar #squad-popover #leave, .sidebar #squad-popover #invite, .sidebar #squad-popover #copy-invite, .sidebar #squad-popover #squad-status, .sidebar #squad-popover #publish-status, .sidebar #squad-popover .awards, .sidebar #squad-form").count()).toBe(8);
+    expect(await page.locator(".sidebar #squad-popover #enter, .sidebar #squad-popover #leave, .sidebar #squad-popover #forget, .sidebar #squad-popover #invite, .sidebar #squad-popover #copy-invite, .sidebar #squad-popover #squad-status, .sidebar #squad-popover #publish-status, .sidebar #squad-popover .awards, .sidebar #squad-form").count()).toBe(9);
     expect(await page.locator("#squad-popover").getAttribute("role")).toBe("region");
     expect(await page.locator("#publish-status").textContent()).toBe("Sharing starts when the game and squad are connected.");
     expect(await page.locator("#settings-form [name=squad], #settings-form [name=shareInstruments]").count()).toBe(0);
@@ -822,6 +822,100 @@ test("reconnect preserves a requested room through joining or failure and ignore
   expect(await page.evaluate(() => (window as any).sockets[3].protocols[1] === (window as any).sockets[2].protocols[1])).toBe(true);
   await context.close();
 }, 30000);
+
+test("joined squad is remembered for explicit rejoin and can be forgotten", async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
+  const context = await instance.newContext();
+  try {
+    await referenceFixtures(context);
+    await context.addInitScript(() => localStorage.setItem("wolfpack-v2-preferences", JSON.stringify({ player: "Pilot", playerStats: false })));
+    await context.route("http://127.0.0.1:8111/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      await route.fulfill({ json: path === "/gamechat" ? [] : { valid: false }, headers: { "Access-Control-Allow-Origin": "*" } });
+    });
+    const setHash = (page: Page, hash: string) => page.evaluate(async (value: string) => {
+      await new Promise<void>(resolve => { addEventListener("hashchange", () => resolve(), { once: true }); location.hash = value; });
+    }, hash);
+    const savedRoom = (page: Page) => page.evaluate(() => localStorage.getItem("wolfpack-v2-squad"));
+
+    const page = await context.newPage();
+    await page.addInitScript(() => localStorage.setItem("wolfpack-v2-squad", "not-a-room-key"));
+    await page.goto(origin);
+    await waitText(page, "#publish-status", "Sharing starts when the game and squad are connected.");
+    expect(await page.locator("#enter").textContent()).toBe("Create squad");
+    expect(await page.locator("#squad-status").textContent()).toContain("Not connected");
+    await openSquad(page);
+    expect(await page.locator("#forget").isHidden()).toBe(true);
+    await page.locator("#enter").click(); await waitText(page, "#squad-status", "Connected.");
+    const invite = (await page.locator("#invite").getAttribute("href"))!;
+    const key = invite.split("#room=")[1]!;
+    expect(await savedRoom(page)).toBe(key);
+    expect(await page.locator("#forget").isHidden()).toBe(true);
+    await page.locator("#leave").click();
+    expect(await savedRoom(page)).toBe(key);
+    expect(await page.locator("#forget").isVisible()).toBe(true);
+
+    // A new page without a hash offers the saved squad but never auto-joins.
+    const returned = await context.newPage();
+    await returned.goto(origin);
+    await waitText(returned, "#squad-status", "Saved squad ready. Select Join squad to reconnect.");
+    expect(await returned.locator("#enter").textContent()).toBe("Join squad");
+    expect(await returned.locator("#invite").isHidden()).toBe(true);
+    await returned.locator("#reconnect").click();
+    expect(await returned.locator("#squad-status").textContent()).toContain("Saved squad ready");
+    expect(await returned.locator("#invite").isHidden()).toBe(true);
+    await openSquad(returned);
+    expect(await returned.locator("#forget").isVisible()).toBe(true);
+    await returned.locator("#enter").click(); await waitText(returned, "#squad-status", "Connected.");
+    expect(await returned.locator("#invite").getAttribute("href")).toBe(invite);
+    await returned.locator("#leave").click();
+    expect(await savedRoom(returned)).toBe(key);
+
+    // An invite for a different room overrides the saved squad on load.
+    const otherKey = "0123456789abcdef0123456789abcdef";
+    expect(otherKey).not.toBe(key);
+    const invited = await context.newPage();
+    await invited.goto(`${origin}/#room=${otherKey}`);
+    await waitText(invited, "#enter", "Join squad");
+    expect(await invited.locator("#squad-status").textContent()).toContain("Not connected");
+    await openSquad(invited);
+    expect(await invited.locator("#forget").isVisible()).toBe(true);
+    await invited.locator("#enter").click(); await waitText(invited, "#squad-status", "Connected.");
+    expect(await invited.locator("#invite").getAttribute("href")).toContain(`#room=${otherKey}`);
+    expect(await savedRoom(invited)).toBe(otherKey);
+    await invited.locator("#leave").click();
+
+    // Hash changes follow the same precedence, falling back to the saved squad.
+    await setHash(invited, `room=${key}`);
+    await invited.locator("#enter").click(); await waitText(invited, "#squad-status", "Connected.");
+    expect(await invited.locator("#invite").getAttribute("href")).toBe(invite);
+    expect(await savedRoom(invited)).toBe(key);
+    await invited.locator("#leave").click();
+    await setHash(invited, `room=${otherKey}`);
+    await setHash(invited, "");
+    await waitText(invited, "#squad-status", "Saved squad ready");
+    await openSquad(invited); await invited.locator("#enter").click(); await waitText(invited, "#squad-status", "Connected.");
+    expect(await invited.locator("#invite").getAttribute("href")).toBe(invite);
+    await invited.locator("#leave").click();
+    expect(await savedRoom(invited)).toBe(key);
+
+    // Forgetting the saved squad also drops a matching invite from the URL.
+    await setHash(invited, `room=${key}`);
+    await openSquad(invited);
+    expect(await invited.locator("#forget").isVisible()).toBe(true);
+    await invited.locator("#forget").click();
+    expect(await savedRoom(invited)).toBeNull();
+    expect(await invited.locator("#squad-status").textContent()).toBe("Saved squad forgotten.");
+    expect(await invited.locator("#enter").textContent()).toBe("Create squad");
+    expect(await invited.locator("#forget").isHidden()).toBe(true);
+    expect(new URL(invited.url()).hash).toBe("");
+    await invited.locator("#enter").click(); await waitText(invited, "#squad-status", "Connected.");
+    const created = (await invited.locator("#invite").getAttribute("href"))!;
+    expect(created).not.toBe(invite);
+    expect(created).not.toContain(otherKey);
+    expect(await savedRoom(invited)).toBe(created.split("#room=")[1]);
+  } finally { await context.close(); await instance.close(); }
+}, 60000);
 
 test("Vy references follow only the local aircraft, expire safely, and display with units and heading", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
