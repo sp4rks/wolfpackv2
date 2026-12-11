@@ -17,7 +17,10 @@ install and no account to create.
    Open **Squad** in the sidebar, select **Create squad**, then **Copy invite**.
    Send the link privately. Friends open it, set and save their player name in
    **Settings**, then open **Join squad** in the sidebar and select **Join squad**.
-   They don’t need to run War Thunder or approve game access just to watch.
+   Your browser remembers the last squad you joined, so you can reopen **Squad**
+   later and select **Join squad** to reconnect. Select **Forget squad** to remove
+   that remembered squad. Friends don’t need to run War Thunder or approve game
+   access just to watch.
 
 If your instruments don’t show up, check that the game is running and that your
 browser allows local network access for Wolf Pack, then select **Reconnect**.
