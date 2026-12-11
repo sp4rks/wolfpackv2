@@ -94,15 +94,7 @@
           </div>
         </section>
       <section class="map-panel" aria-labelledby="map-title">
-          <div class="section-head map-head">
-            <h2 id="map-title">Map</h2>
-            <span class="map-scale" aria-label="North">
-              N
-              <svg viewBox="0 0 16 20" aria-hidden="true">
-                <path d="M8 1 3 10l5-2 5 2L8 1Zm0 7v11" />
-              </svg>
-            </span>
-          </div>
+          <h2 id="map-title" class="visually-hidden">Map</h2>
           <div
             class="map live-map"
             role="group"
@@ -110,7 +102,15 @@
           >
             <div id="live-map-frame" hidden>
               <div class="map-image-viewport"><img id="live-map" alt="War Thunder operating map" hidden></div>
-              <div id="map-metadata" hidden><span id="map-name"></span><span aria-hidden="true"> · </span><span id="map-area"></span></div>
+              <div class="map-overlay">
+                <div id="map-metadata" hidden><span id="map-name"></span><span aria-hidden="true"> · </span><span id="map-area"></span></div>
+                <span class="map-scale" role="img" aria-label="North">
+                  N
+                  <svg viewBox="0 0 16 20" aria-hidden="true">
+                    <path d="M8 1 3 10l5-2 5 2L8 1Zm0 7v11" />
+                  </svg>
+                </span>
+              </div>
               <div id="live-contacts" aria-hidden="true"></div>
             </div>
             <p id="map-status" role="status">Connecting to the local game map…</p>

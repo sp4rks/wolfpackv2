@@ -225,16 +225,19 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     expect(await pilot.locator("#selected-grid").textContent()).toBe("D4");
     expect(await pilot.locator(".sightings #selected-report").count()).toBe(1);
     expect(await pilot.locator(".map-panel.panel").count()).toBe(0);
+    expect(await pilot.locator(".map-head").count()).toBe(0);
     for (const [width, height] of [[1440, 900], [800, 600], [390, 844]]) {
       await pilot.setViewportSize({ width, height });
       const position = await pilot.evaluate(() => {
         const image = document.querySelector("#live-map")!.getBoundingClientRect();
         const marker = document.querySelector(".live-contact.friendly")!.getBoundingClientRect();
         const map = document.querySelector("#map")!.getBoundingClientRect();
-        const own = document.querySelector(".live-contact.own")!.getBoundingClientRect();
+        const ownEl = document.querySelector(".live-contact.own")!;
+        const own = ownEl.getBoundingClientRect();
         const label = document.querySelector("#map-metadata")!.getBoundingClientRect();
-        const head = document.querySelector(".map-head")!.getBoundingClientRect();
-        return { x: (marker.left + marker.width / 2 - image.left) / image.width, y: (marker.top + marker.height / 2 - image.top) / image.height, spanX: (marker.left + marker.width / 2 - own.left - own.width / 2) / map.width, spanY: (own.top + own.height / 2 - marker.top - marker.height / 2) / map.height, ratio: image.width / image.height, width: image.width / map.width, markerWidth: marker.width, markerHeight: marker.height, label: label.toJSON(), map: map.toJSON(), head: head.toJSON(), inMap: !!document.querySelector("#map #map-metadata") };
+        const north = document.querySelector("#live-map-frame .map-overlay .map-scale")!.getBoundingClientRect();
+        const sightings = document.querySelector(".sightings")!.getBoundingClientRect();
+        return { x: (marker.left + marker.width / 2 - image.left) / image.width, y: (marker.top + marker.height / 2 - image.top) / image.height, spanX: (marker.left + marker.width / 2 - own.left - own.width / 2) / map.width, spanY: (own.top + own.height / 2 - marker.top - marker.height / 2) / map.height, ratio: image.width / image.height, width: image.width / map.width, markerWidth: marker.width, markerHeight: marker.height, label: label.toJSON(), map: map.toJSON(), north: north.toJSON(), sightingsTop: sightings.top, inMap: !!document.querySelector("#map #map-metadata"), inFrame: !!document.querySelector("#live-map-frame .map-overlay .map-scale"), ownWidth: own.width, ownHeight: own.height, ownBackground: getComputedStyle(ownEl).backgroundColor, ownRadius: getComputedStyle(ownEl).borderRadius, friendlyBackground: getComputedStyle(document.querySelector(".live-contact.friendly")!).backgroundColor, ownZIndex: parseInt(getComputedStyle(ownEl).zIndex), friendlyZIndex: parseInt(getComputedStyle(document.querySelector(".live-contact.friendly")!).zIndex) || 0 };
       });
       expect(position.ratio).toBeCloseTo(2, 2);
       expect(position.width).toBeCloseTo(1.6, 2);
@@ -242,9 +245,20 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
       expect(position.spanX).toBeCloseTo(.8, 2); expect(position.spanY).toBeCloseTo(.8, 2);
       expect(position.markerWidth).toBe(12); expect(position.markerHeight).toBe(12);
       expect(position.inMap).toBe(true);
+      expect(position.inFrame).toBe(true);
       expect(position.label.top).toBeGreaterThanOrEqual(position.map.top);
       expect(position.label.right).toBeLessThanOrEqual(position.map.right + 1);
-      expect(position.label.top).toBeGreaterThanOrEqual(position.head.bottom);
+      expect(position.north.left).toBeGreaterThanOrEqual(position.map.left - 1);
+      expect(position.north.right).toBeLessThanOrEqual(position.map.right + 1);
+      expect(position.north.top).toBeGreaterThanOrEqual(position.map.top - 1);
+      expect(position.north.bottom).toBeLessThanOrEqual(position.map.bottom + 1);
+      expect(position.north.left).toBeGreaterThanOrEqual(position.label.right - 1);
+      if (width >= 701 && width > height) expect(Math.abs(position.map.top - position.sightingsTop)).toBeLessThanOrEqual(1);
+      expect(position.ownWidth).toBe(12); expect(position.ownHeight).toBe(12);
+      expect(position.ownRadius).toBe("50%");
+      expect(position.ownBackground).toBe("rgb(63, 191, 95)");
+      expect(position.ownBackground).not.toBe(position.friendlyBackground);
+      expect(position.ownZIndex).toBeGreaterThan(position.friendlyZIndex);
     }
     objects = [{ type: "aircraft", icon: "Fighter", color: "#fa3200", x: .6, y: .4 }];
     await pilot.waitForFunction(() => document.querySelectorAll(".live-contact").length === 1 && Math.abs(parseFloat((document.querySelector(".live-contact.enemy") as HTMLElement).style.left) - 50) < .01);
@@ -294,15 +308,27 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     await pilot.setViewportSize({ width: 320, height: 640 });
     const narrowLabel = await pilot.evaluate(() => {
       const label = document.querySelector("#map-metadata")!, area = document.querySelector("#map-area")!, name = document.querySelector("#map-name")!;
-      const labelRect = label.getBoundingClientRect(), areaRect = area.getBoundingClientRect(), mapRect = document.querySelector("#map")!.getBoundingClientRect();
-      return { name: name.textContent, nameClipped: name.scrollWidth > name.clientWidth, area: area.textContent, areaClipped: area.scrollWidth > area.clientWidth || areaRect.right > labelRect.right, labelRight: labelRect.right, mapRight: mapRect.right, pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth };
+      const labelRect = label.getBoundingClientRect(), areaRect = area.getBoundingClientRect(), mapRect = document.querySelector("#map")!.getBoundingClientRect(), northRect = document.querySelector(".map-scale")!.getBoundingClientRect();
+      return { name: name.textContent, nameClipped: name.scrollWidth > name.clientWidth, area: area.textContent, areaClipped: area.scrollWidth > area.clientWidth || areaRect.right > labelRect.right, labelRight: labelRect.right, northLeft: northRect.left, mapRight: mapRect.right, pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth };
     });
     expect(narrowLabel.name).toBe("Fixture Basin with a very long battlefield name");
     expect(narrowLabel.nameClipped).toBe(true);
     expect(narrowLabel.area).toBe("2,400 km²");
     expect(narrowLabel.areaClipped).toBe(false);
     expect(narrowLabel.labelRight).toBeLessThanOrEqual(narrowLabel.mapRight + 1);
+    expect(narrowLabel.labelRight).toBeLessThanOrEqual(narrowLabel.northLeft);
     expect(narrowLabel.pageOverflow).toBe(false);
+    await pilot.evaluate(() => { document.documentElement.style.fontSize = "24px"; });
+    const largeRootLabel = await pilot.evaluate(() => {
+      const label = document.querySelector("#map-metadata")!, area = document.querySelector("#map-area")!, name = document.querySelector("#map-name")!;
+      const labelRect = label.getBoundingClientRect(), areaRect = area.getBoundingClientRect(), northRect = document.querySelector(".map-scale")!.getBoundingClientRect();
+      return { nameClipped: name.scrollWidth > name.clientWidth, areaClipped: area.scrollWidth > area.clientWidth || areaRect.right > labelRect.right, labelRight: labelRect.right, northLeft: northRect.left, pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth };
+    });
+    await pilot.evaluate(() => { document.documentElement.style.fontSize = ""; });
+    expect(largeRootLabel.nameClipped).toBe(true);
+    expect(largeRootLabel.areaClipped).toBe(false);
+    expect(largeRootLabel.labelRight).toBeLessThanOrEqual(largeRootLabel.northLeft);
+    expect(largeRootLabel.pageOverflow).toBe(false);
     objects = initialObjects;
     await waitText(pilot, "#contacts-status", "1 ownship · 1 friendly · 1 enemy");
     // Cancellation cannot publish a held old response after reconnect.
@@ -1065,7 +1091,8 @@ test("squad HUD observations relay own counts, deduplicate and reset with map li
     expect(await wing.locator("#kill-count").innerText()).toBe("— KILLS");
     expect(await wing.locator("#kill-count").getAttribute("aria-label")).toContain("unavailable");
     expect(await pilot.locator("#kill-count").getAttribute("role")).toBe("status");
-    expect(await pilot.locator("main .section-head h2").allTextContents()).toEqual(["Squad", "Sightings", "Map", "Instruments"]);
+    expect(await pilot.locator("main section h2").allTextContents()).toEqual(["Squad", "Sightings", "Map", "Instruments"]);
+    expect(await pilot.locator("#map-title").getAttribute("class")).toBe("visually-hidden");
     expect(await pilot.locator("main .section-head p, #settings-dialog .dialog-head p").count()).toBe(0);
     expect(await pilot.locator("#feed-status").isVisible()).toBe(true);
     const styles = await pilot.evaluate(() => ["#kill-count", "#report-count"].map(s => { const e = document.querySelector(s)!; const c = getComputedStyle(e); const r = e.getBoundingClientRect(), parent = e.parentElement!.getBoundingClientRect(); return [c.fontSize, c.fontWeight, c.letterSpacing, c.color, Math.round(parent.right - r.right)]; }));
