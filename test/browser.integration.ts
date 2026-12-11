@@ -1260,3 +1260,96 @@ test("prejoin and retry-backfill sightings remain local while later live calls r
     expect(sent.join(" ")).not.toContain("PreJoin");
   } finally { await context.close(); await instance.close(); }
 }, 30000);
+
+test("sighting diagnostics are opt-in, omit non-callouts and never send the room key", async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
+  const context = await instance.newContext();
+  try {
+    await referenceFixtures(context);
+    const pilot = await context.newPage(), viewer = await context.newPage();
+    await pilot.addInitScript(() => localStorage.setItem("wolfpack-v2-preferences", JSON.stringify({ player: "Pilot", playerStats: false, diagnostics: false })));
+    await viewer.addInitScript(() => localStorage.setItem("wolfpack-v2-preferences", JSON.stringify({ player: "Viewer", playerStats: false, diagnostics: true })));
+    const pilotChat = [{ id: 1, msg: "baseline", sender: "Scout", enemy: false, mode: "Team" }];
+    await context.route("http://127.0.0.1:8111/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/map.img") return route.fulfill({ contentType: "image/png", body: image });
+      const body = path === "/gamechat" ? route.request().frame().page() === pilot ? pilotChat : [] : { valid: false };
+      return route.fulfill({ json: body, headers: { "Access-Control-Allow-Origin": "*" } });
+    });
+    await pilot.goto(origin);
+    await waitText(pilot, "#sighting-empty", "Waiting for a new English");
+    // The real dev endpoint accepts a valid batch and rejects an invalid session.
+    const statuses = await pilot.evaluate(async () => {
+      const batch = (badSession: boolean) => JSON.stringify({
+        session: badSession ? "bad" : "123e4567-e89b-42d3-a456-426614174000", room: "0123456789abcdef", player: "Pilot",
+        events: [
+          { type: "callout", at: 1700000000000, msg: "Attack Target(Plane)! [D4, alt. 4000 m]", sender: "Scout", channel: "Team", enemy: false, parsed: { player: "Target", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Scout" }, relayed: true },
+          { type: "status", at: 1700000000001, chat: "live" },
+        ],
+      });
+      const post = async (body: string) => (await fetch("/api/diagnostics", { method: "POST", headers: { "Content-Type": "application/json" }, body })).status;
+      return [await post(batch(false)), await post(batch(true))];
+    });
+    expect(statuses).toEqual([204, 400]);
+    const posts: Array<{ page: Page; body: string; json: any }> = [];
+    await context.route("**/api/diagnostics", async route => {
+      const body = route.request().postData() ?? "";
+      let json: any = null;
+      try { json = JSON.parse(body); } catch { /* assertions below surface malformed batches */ }
+      posts.push({ page: route.request().frame().page(), body, json });
+      await route.fulfill({ status: 204 });
+    });
+    await viewer.goto(origin);
+    await waitText(viewer, "#sighting-empty", "Waiting for a new English");
+    // With diagnostics off, a callout and a non-callout line produce no pilot POST.
+    pilotChat.push(
+      { id: 2, msg: "Attack OffTarget(Plane)! [D4, alt. 4000 m]", sender: "Scout", enemy: false, mode: "Team" },
+      { id: 3, msg: "hello-off-marker", sender: "Scout", enemy: false, mode: "Team" },
+    );
+    await waitText(pilot, "#sighting-rows", "OffTarget");
+    await pilot.waitForTimeout(7000);
+    expect(posts.filter(post => post.page === pilot)).toEqual([]);
+    await openSquad(pilot); await pilot.locator("#enter").click(); await waitText(pilot, "#squad-status", "Connected.");
+    const invite = (await pilot.locator("#invite").getAttribute("href"))!;
+    const roomKey = /room=([a-f0-9]{32})/.exec(invite)?.[1];
+    expect(roomKey).toMatch(/^[a-f0-9]{32}$/);
+    await viewer.goto(invite);
+    await openSquad(viewer); await viewer.locator("#enter").click(); await waitText(viewer, "#squad-status", "Connected.");
+    await pilot.keyboard.press("Escape"); await viewer.keyboard.press("Escape");
+    await pilot.locator("#open-settings").click();
+    expect(await pilot.locator('[name="diagnostics"]').isChecked()).toBe(false);
+    await pilot.locator('[name="diagnostics"]').check();
+    await pilot.locator('#settings-form button[type="submit"]').click();
+    expect(await pilot.evaluate(() => JSON.parse(localStorage.getItem("wolfpack-v2-preferences")!).diagnostics)).toBe(true);
+    pilotChat.push(
+      { id: 4, msg: "hello-diagnostic-marker", sender: "Scout", enemy: false, mode: "Team" },
+      { id: 5, msg: "Attack DiagTarget(Plane)! [E5, alt. 3000 m]", sender: "Scout", enemy: false, mode: "Team" },
+    );
+    await waitText(pilot, "#sighting-rows", "DiagTarget");
+    await waitText(viewer, "#sighting-rows", "DiagTarget");
+    const eventsFor = (page: Page) => posts.filter(post => post.page === page).flatMap(post => (post.json.events as any[]).map(event => ({ ...event, room: post.json.room, session: post.json.session })));
+    let pilotEvents: any[] = [], viewerEvents: any[] = [];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      pilotEvents = eventsFor(pilot); viewerEvents = eventsFor(viewer);
+      if (pilotEvents.some(event => event.type === "callout" && String(event.msg).includes("DiagTarget")) &&
+          viewerEvents.some(event => event.type === "room-sighting" && event.player === "DiagTarget")) break;
+      await pilot.waitForTimeout(250);
+    }
+    const callout = pilotEvents.find(event => event.type === "callout" && String(event.msg).includes("DiagTarget"));
+    const roomSighting = viewerEvents.find(event => event.type === "room-sighting" && event.player === "DiagTarget");
+    expect(callout).toMatchObject({
+      msg: "Attack DiagTarget(Plane)! [E5, alt. 3000 m]", sender: "Scout", channel: "Team", enemy: false,
+      parsed: { player: "DiagTarget", aircraft: "Plane", grid: "E5", altitudeM: 3000, reporter: "Scout" }, relayed: true,
+    });
+    expect(callout.reason).toBeUndefined();
+    expect(callout.session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(roomSighting).toMatchObject({ player: "DiagTarget", aircraft: "Plane", grid: "E5", altitudeM: 3000, reporter: "Scout" });
+    expect(callout.room).toMatch(/^[0-9a-f]{16}$/);
+    expect(roomSighting.room).toBe(callout.room);
+    expect(posts.every(post => !post.body.includes(roomKey!))).toBe(true);
+    expect(posts.map(post => post.body).join("\n")).not.toContain("hello-diagnostic-marker");
+    expect(posts.map(post => post.body).join("\n")).not.toContain("hello-off-marker");
+    expect(pilotEvents.some(event => event.type === "callout" && String(event.msg).includes("OffTarget"))).toBe(false);
+  } finally { await context.close(); await instance.close(); }
+}, 90000);

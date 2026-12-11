@@ -1,3 +1,4 @@
+import { diagnostics } from "./diagnostics.ts";
 import { playerStats } from "./player-stats.ts";
 import { climbEstimate, climbReference } from "./aircraft-reference.ts";
 import { aircraftId, isRoomKey, SOCKET_PATH, SOCKET_PROTOCOL } from "../shared/protocol.ts";
@@ -28,6 +29,7 @@ async function climbSpeed(request: Request, env: Env, url: URL): Promise<Respons
 export default {
   fetch(request, env): Response | Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/api/diagnostics") return diagnostics(request, env, url);
     if (url.pathname === "/api/player-stats") return playerStats(request, env, url);
     if (url.pathname === "/api/climb-speed") return climbSpeed(request, env, url);
     if (url.pathname === "/api/health" && request.method === "GET") return reply("ok", 200);

@@ -103,6 +103,7 @@ For routine browser checks, prefer the self-contained verifier.
 | Local game reads and parsing | [`telemetry.ts`](src/client/telemetry.ts) polls and normalizes instruments; [`map.ts`](src/client/map.ts) loads map metadata and aircraft contacts; [`chat.ts`](src/client/chat.ts) reads chat and parses supported English radio calls; [`hud.ts`](src/client/hud.ts) observes local HUD kills. |
 | Squad invites, messages, and lifecycle | [`squad.ts`](src/client/squad.ts) manages the browser connection; [`protocol.ts`](src/shared/protocol.ts) defines allowed messages; [`index.ts`](src/worker/index.ts) and [`squad-room.ts`](src/worker/squad-room.ts) route and relay them. |
 | Climb-speed references and public stats | Client: [`climb-speed.ts`](src/client/climb-speed.ts), [`player-stats.ts`](src/client/player-stats.ts). Worker: [`index.ts`](src/worker/index.ts), [`aircraft-reference.ts`](src/worker/aircraft-reference.ts), [`player-stats.ts`](src/worker/player-stats.ts). |
+| Opt-in sighting diagnostics | Client: [`diagnostics.ts`](src/client/diagnostics.ts), with callout detection and altitude merges in [`chat.ts`](src/client/chat.ts). Worker: [`diagnostics.ts`](src/worker/diagnostics.ts). |
 | Worker and bindings | [`cloudflare.config.ts`](cloudflare.config.ts) configures assets, the custom domain, the SQLite-backed squad Durable Object, the reference database, and the lookup rate limiter. |
 
 The Spotter’s Index layout follows the readability snapshot from
@@ -136,14 +137,16 @@ The Spotter’s Index layout follows the readability snapshot from
   reconnect. Do not forward ports or disable browser protections. The fixtures
   do not prove real game compatibility: test the actual game and intended HTTPS
   origin before claiming support.
-- Chat stays in browser memory. The game provides no message timestamps:
+- Chat stays in browser memory, except for the opt-in sighting diagnostics
+  exception below. The game provides no message timestamps:
   buffered messages are undated and do not create sightings. New supported
   English radio calls create local sightings stamped with their arrival time.
   Joined clients relay only parsed player, aircraft, grid, altitude and
   game-reported caller (not authenticated). No initial history, already-observed
   prejoin sightings, or retry recovery backfill is relayed. Recovery backfill
   may still appear locally, because its freshness cannot be established.
-  The room broadcasts without storing history; receivers keep bounded
+  The room broadcasts without storing history (diagnostics go to Worker logs,
+  never to room storage); receivers keep bounded
   reports for 120 seconds. Compatible near-simultaneous calls retain their
   richer altitude for up to eight seconds, not across incompatible reports.
   Show only the reported grid and altitude, not an inferred position. During
@@ -169,6 +172,25 @@ The Spotter’s Index layout follows the readability snapshot from
   localization; the [HUD endpoint documentation](https://github.com/lucasvmx/WarThunder-localhost-documentation/blob/master/Hudmsg/Hudmsg.md)
   and [Tailgunner telemetry](https://github.com/TheDR-lul/Tailgunner/blob/main/src-tauri/src/wt_telemetry.rs)
   describe the feed. Actual game and mode compatibility still needs verification.
+
+### Reading sighting diagnostics
+
+- **Send sighting diagnostics** defaults off. When a player turns it on, the
+  browser buffers only fresh lines that parse as target callouts or that,
+  after game colours are stripped, start with a callout verb or contain
+  `alt.` at a word boundary, plus incoming room sightings, altitude drops during merges, and
+  small chat/squad/combat/map-clear status events. Nothing is buffered or
+  sent while it is off, and turning it off discards buffered events. Other
+  chat lines are never included. The room key (a bearer secret) is never
+  sent: batches identify the room only by the first 16 hex characters of
+  its SHA-256 hash, or `null` when no room has been requested.
+- The Worker validates each batch (UUID session, room hash, bounded strings
+  without control characters, at most 100 events of the four known types,
+  32 KB body limit, rate limited per IP) and logs one JSON line per event to
+  Cloudflare Workers Logs. It does not log IPs or headers. Read the logs with
+  `cf logs query` or the Cloudflare dashboard, filter for
+  `diagnostic: "sighting"`, and correlate clients by the shared `room` hash
+  and each page load's `session`. `player` is the local display name.
 
 ### Squad sharing and settings
 

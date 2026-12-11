@@ -5,17 +5,47 @@ export type ChatMessage = { id: number; msg: string; sender: string | null; chan
 export type Sighting = { key: string; player: string; aircraft: string; reporter: string | null; grid: string | null; altitudeM: number | null; receivedAt: number; altitudeAt?: number };
 const MAX_MESSAGES = 200;
 
+export type AltitudeConflict = "aircraft" | "grid" | "reporter" | "age";
+
+// Explain why a carried altitude cannot be preserved, or return null when it can.
+export function altitudeConflict(previous: Sighting | undefined, next: Sighting): AltitudeConflict | null {
+  if (!previous || next.altitudeM !== null || previous.altitudeM === null) return null;
+  const norm = (s: string) => s.trim().toLocaleLowerCase();
+  if (norm(previous.aircraft) !== norm(next.aircraft)) return "aircraft";
+  if (previous.grid && next.grid && previous.grid !== next.grid) return "grid";
+  if (previous.reporter && next.reporter && !(killIdentity(previous.reporter) !== null && killIdentity(previous.reporter) === killIdentity(next.reporter))) return "reporter";
+  const altitudeAt = previous.altitudeAt ?? previous.receivedAt;
+  return Math.abs(next.receivedAt - altitudeAt) <= 8000 ? null : "age";
+}
+
+export type AltitudeDropTracker = {
+  /** Report whether this previous/next pair was already recorded. */
+  seen(previous: Sighting, next: Sighting, reason: AltitudeConflict): boolean;
+  /** Forget every recorded pair, e.g. when reports or diagnostics are cleared. */
+  clear(): void;
+};
+
+// Remember each dropped-altitude pair once, bounded by dropping the oldest entries.
+export function altitudeDropTracker(limit = 200): AltitudeDropTracker {
+  const keys = new Set<string>();
+  return {
+    seen(previous, next, reason) {
+      const key = `${next.key}|${previous.receivedAt}|${previous.altitudeAt ?? previous.receivedAt}|${next.receivedAt}|${reason}`;
+      if (keys.has(key)) return true;
+      keys.add(key);
+      while (keys.size > limit) keys.delete(keys.keys().next().value!);
+      return false;
+    },
+    clear() { keys.clear(); },
+  };
+}
+
 // Preserve height only for the same closely timed call, never indefinitely
 // through a chain of incomplete updates.
 export function mergeSighting(previous: Sighting | undefined, next: Sighting): Sighting {
   if (!previous || next.altitudeM !== null || previous.altitudeM === null) return next;
-  const norm = (s: string) => s.trim().toLocaleLowerCase();
-  const altitudeAt = previous.altitudeAt ?? previous.receivedAt;
-  const compatible = norm(previous.aircraft) === norm(next.aircraft) &&
-    (!previous.grid || !next.grid || previous.grid === next.grid) &&
-    (!previous.reporter || !next.reporter || (killIdentity(previous.reporter) !== null && killIdentity(previous.reporter) === killIdentity(next.reporter)));
-  return compatible && Math.abs(next.receivedAt - altitudeAt) <= 8000
-    ? { ...next, altitudeM: previous.altitudeM, altitudeAt } : next;
+  return altitudeConflict(previous, next) === null
+    ? { ...next, altitudeM: previous.altitudeM, altitudeAt: previous.altitudeAt ?? previous.receivedAt } : next;
 }
 
 // Reject malformed entries instead of allowing unbounded or non-text game data into the UI.
@@ -40,10 +70,16 @@ export function normalizeChat(value: unknown): Omit<ChatMessage, "receivedAt">[]
   return [...messages.values()].sort((a, b) => a.id - b.id).slice(-MAX_MESSAGES);
 }
 
-const prefix = /^(?:I'm attacking|Assaulting|Starting combat with|Engaging with|Attack|Destroy|Eliminate|Someone, attack) (.+)!$/;
+const calloutVerbs = ["I'm attacking", "Assaulting", "Starting combat with", "Engaging with", "Attack", "Destroy", "Eliminate", "Someone, attack"] as const;
+const prefix = new RegExp(`^(?:${calloutVerbs.join("|")}) (.+)!$`);
 // Game color decoration is presentation only. Other markup stays literal text.
 export function stripGameColors(value: string): string {
   return value.replace(/<color(?:=[^<>\r\n]{1,100})?>|<\/color>/gi, "");
+}
+// Recognize probable callouts worth diagnosing even when strict parsing fails.
+export function isCalloutMessage(value: string): boolean {
+  const stripped = stripGameColors(value).trim();
+  return calloutVerbs.some(verb => stripped === verb || stripped.startsWith(`${verb} `)) || /\balt\./i.test(stripped);
 }
 export function parseSighting(message: ChatMessage): Sighting | null {
   if (message.enemy || message.receivedAt === null) return null;

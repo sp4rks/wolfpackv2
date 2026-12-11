@@ -197,6 +197,9 @@
             <label class="sharing-preference"><input type="checkbox" name="playerStats"> Look up public player stats
               <small>On by default. New locally observed target nicknames are sent via Wolf Pack to ThunderSkill; squad-only sightings are not looked up. Chat text, reporter, position, squad and telemetry are not sent. Turn off to stop lookups and clear results. These are apparent targets, not verified enemies.</small>
             </label>
+            <label class="sharing-preference"><input type="checkbox" name="diagnostics" aria-describedby="diagnostics-help"> Send sighting diagnostics
+              <small id="diagnostics-help">Off by default. When on, target callout lines, their game sender, parse results and squad relay events are sent to the Wolf Pack server logs for debugging.</small>
+            </label>
           </section>
           <section id="display" hidden>
             <h3>Display units</h3>

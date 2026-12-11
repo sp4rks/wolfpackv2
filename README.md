@@ -36,7 +36,7 @@ parsed target, aircraft, grid, altitude and game-reported caller. Caller names
 are not authenticated. Sightings expire in the room view; buffered chat,
 already-observed prejoin sightings, and retry recovery backfill are not replayed.
 The instrument toggle does not control this sharing.
-Raw chat and HUD messages, map and anonymous aircraft positions stay local.
+Raw chat and HUD messages, map and anonymous aircraft positions stay local, except for the optional sighting diagnostics below.
 
 Each member also automatically shares their own observed kill count, not raw HUD
 data. The room sums current members, counting duplicate pilot names once by
@@ -56,5 +56,13 @@ Markers have no names and are not linked to sightings. Sightings come from some
 in-game radio calls; they aren’t live player markers. By default, Wolf Pack sends locally observed target
 names from those calls to ThunderSkill for public stats. You can turn off
 **Look up public player stats** in **Settings**.
+
+**Send sighting diagnostics** is off by default in **Settings**. Turning it on
+sends only target callout lines, their game sender, parse results and squad
+relay events to the Wolf Pack server logs (Cloudflare Workers Logs, kept for
+Cloudflare's log-retention period) to help debug missing callouts or altitude.
+The squad invite itself is never sent; the room is identified only by a
+one-way hash. Turning diagnostics off stops sending and discards anything
+buffered.
 
 [Contributing to Wolf Pack](CONTRIBUTING.md)

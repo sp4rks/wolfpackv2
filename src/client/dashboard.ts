@@ -7,8 +7,9 @@ import { GAME_ORIGIN, watchTelemetry } from "./telemetry.ts";
 import { killIdentity, watchHud } from "./hud.ts";
 import { contactCrop, watchMap } from "./map.ts";
 import type { Contact } from "./map.ts";
-import { mergeSighting, parseSighting, watchChat } from "./chat.ts";
+import { altitudeConflict, altitudeDropTracker, isCalloutMessage, mergeSighting, parseSighting, watchChat } from "./chat.ts";
 import type { Sighting } from "./chat.ts";
+import { sightingDiagnostics } from "./diagnostics.ts";
 import { addHistory, altitude, bearing, choices, climb, climbAngle, climbUnit, defaults, emptyHistories, preferences, speed, speedUnit, temperature, tempUnit } from "./derived.ts";
 import type { HistoryKey, Preferences } from "./derived.ts";
 
@@ -49,6 +50,7 @@ const liveReports = new Map<string, Sighting>();
 const localReports = new Map<string, Sighting>();
 const roomReports = new Map<string, Sighting>();
 let roomKills: number | null | undefined;
+let combatAdvertised: boolean | null = null;
 let selectedKey: string | null = null;
 let knownMap: number | null = null;
 let mapAt = 0;
@@ -68,6 +70,9 @@ const forget = $<HTMLButtonElement>("#forget");
 const invite = $<HTMLAnchorElement>("#invite");
 const profiles = statsLookup(() => updateSelection());
 const lookup = climbSpeedLookup(() => { renderInstruments(); renderSquad(); });
+const diagnostics = sightingDiagnostics();
+const altitudeDrops = altitudeDropTracker();
+diagnostics.setEnabled(prefs.diagnostics); diagnostics.setPlayer(prefs.player);
 function arrow(heading: number | null | undefined): string {
   if (heading == null || !Number.isFinite(heading)) return "";
   const angle = (heading % 360 + 360) % 360;
@@ -207,30 +212,42 @@ function updateAges(): void {
   const r = selectedKey ? liveReports.get(selectedKey) : undefined;
   if (r) text("#selected-age", age(r.receivedAt));
 }
+// Reduce a report to the fields needed to explain why its altitude was dropped.
+function reportPick(report: Sighting) {
+  return { aircraft: report.aircraft, grid: report.grid, reporter: report.reporter, receivedAt: report.receivedAt, altitudeM: report.altitudeM };
+}
+// Merge a report while recording any altitude lost by that merge, once per distinct pair.
+function mergedReport(previous: Sighting | undefined, next: Sighting): Sighting {
+  const merged = mergeSighting(previous, next);
+  const reason = previous ? altitudeConflict(previous, next) : null;
+  if (previous && merged.altitudeM === null && reason && prefs.diagnostics && !altitudeDrops.seen(previous, next, reason)) diagnostics.record({ type: "altitude-dropped", reason, previous: reportPick(previous), next: reportPick(next) });
+  return merged;
+}
 function rebuildReports(): void {
   liveReports.clear();
   const reports = [...localReports.values(), ...roomReports.values()].sort((a, b) => a.receivedAt - b.receivedAt);
-  for (const report of reports) liveReports.set(report.key, mergeSighting(liveReports.get(report.key), report));
+  for (const report of reports) liveReports.set(report.key, mergedReport(liveReports.get(report.key), report));
   if (!selectedKey || !liveReports.has(selectedKey)) selectedKey = [...liveReports.keys()].at(-1) ?? null;
   renderReports();
 }
 function addReport(store: Map<string, Sighting>, report: Sighting): void {
-  const merged = mergeSighting(store.get(report.key), report);
+  const merged = mergedReport(store.get(report.key), report);
   store.delete(report.key); store.set(report.key, merged);
   while (store.size > 100) store.delete(store.keys().next().value!);
 }
-function clearReports(): void { profiles.clear(); localReports.clear(); roomReports.clear(); selectedKey = null; rebuildReports(); }
-function clearLocalReports(): void { profiles.clear(); localReports.clear(); selectedKey = null; rebuildReports(); }
+function clearReports(): void { diagnostics.record({ type: "status", clear: "map-reset" }); altitudeDrops.clear(); profiles.clear(); localReports.clear(); roomReports.clear(); selectedKey = null; rebuildReports(); }
+function clearLocalReports(): void { diagnostics.record({ type: "status", clear: "local-reset" }); altitudeDrops.clear(); profiles.clear(); localReports.clear(); selectedKey = null; rebuildReports(); }
 function remember(member: Member): void { members.set(member.id, { member, seenAt: performance.now() }); }
 function roomMessage(message: ServerMessage): void {
   // Welcome snapshots contain no sample timestamp. Wait for a fresh update
   // instead of presenting a potentially almost-expired snapshot as current.
-  if (message.type === "welcome") { members.clear(); selfId = message.selfId; roomKills = message.kills; for (const member of message.members) remember({ ...member, sample: null }); renderReports(); }
+  if (message.type === "welcome") { members.clear(); selfId = message.selfId; roomKills = message.kills; combatAdvertised = Object.hasOwn(message, "kills"); diagnostics.record({ type: "status", combat: combatAdvertised }); for (const member of message.members) remember({ ...member, sample: null }); renderReports(); }
   else if (message.type === "member") remember(message.member);
   else if (message.type === "left") members.delete(message.id);
   else if (message.type === "kills") { roomKills = message.kills; renderKillCount(); return; }
   else if (message.type === "sighting") {
     const s = message.sighting;
+    diagnostics.record({ type: "room-sighting", ...s });
     addReport(roomReports, { ...s, key: s.player.toLocaleLowerCase(), receivedAt: Date.now() });
     rebuildReports();
     return;
@@ -307,7 +324,7 @@ function stopGame(): void {
   stopKills();
   stopFeed?.(); stopFeed = undefined;
   stopMap?.(); stopMap = undefined;
-  stopChat?.(); stopChat = undefined; chatStatus = "disconnected"; knownMap = null;
+  stopChat?.(); stopChat = undefined; chatStatus = "disconnected"; diagnostics.record({ type: "status", chat: "disconnected" }); knownMap = null;
   clearLocalReports();
   own = null; ownAt = 0; histories = emptyHistories(); syncPublishing();
   clearMap("Connecting to the local game map…");
@@ -315,7 +332,8 @@ function stopGame(): void {
   renderInstruments(); renderSquad();
 }
 function disconnect(message = "Disconnected from squad."): void {
-  generation++; connectingSquad = false; const old = squad; squad = undefined; selfId = undefined; members.clear(); published = false; roomKills = undefined; roomReports.clear(); old?.close(); rebuildReports();
+  diagnostics.record({ type: "status", squad: "disconnected" }); diagnostics.setRoom(requestedRoom);
+  generation++; connectingSquad = false; const old = squad; squad = undefined; selfId = undefined; members.clear(); published = false; roomKills = undefined; combatAdvertised = null; roomReports.clear(); old?.close(); rebuildReports();
   connection("squad", "disconnected", "Disconnected");
   enter.disabled = false; leave.disabled = !requestedRoom;
   visible("#invite", false); visible("#copy-invite", false); visible("#forget", !!savedRoom); text("#squad-status", message); renderPublishing(); renderSquad();
@@ -324,12 +342,13 @@ function joinRequested(): void {
   if (!requestedRoom || squad) return;
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   const key = requestedRoom, token = ++generation;
+  diagnostics.setRoom(key);
   connectingSquad = true; visible("#forget", false);
   try {
     squad = connectSquad({ roomKey: key, name: prefs.player, onStatus(status) {
       if (token !== generation) return;
-      if (status === "connecting") { connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; visible("#forget", false); text("#squad-status", "Connecting to squad…"); }
-      else if (status === "joined") { connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
+      if (status === "connecting") { diagnostics.record({ type: "status", squad: "connecting" }); connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; visible("#forget", false); text("#squad-status", "Connecting to squad…"); }
+      else if (status === "joined") { diagnostics.record({ type: "status", squad: "joined" }); connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
       else disconnect("Squad disconnected. Use Rejoin squad or reconnect to retry.");
     }, onMessage(message) { if (token === generation) { roomMessage(message); if (message.type === "welcome") { syncPublishing(); syncKills(); } } } });
   } catch { disconnect("Could not connect. Check the player name and invite, then retry."); }
@@ -346,7 +365,7 @@ enter.addEventListener("click", () => {
 leave.addEventListener("click", () => { requestedRoom = null; disconnect(); });
 forget.addEventListener("click", () => {
   const forgotten = savedRoom;
-  clearSavedRoom(); requestedRoom = null; leave.disabled = true;
+  clearSavedRoom(); requestedRoom = null; diagnostics.setRoom(null); leave.disabled = true;
   if (forgotten && inviteKey() === forgotten) { const url = new URL(location.href); url.hash = ""; history.replaceState(null, "", `${url.pathname}${url.search}`); }
   roomKey = inviteKey() ?? savedRoom;
   updateInviteAction();
@@ -360,20 +379,27 @@ function startGame(): void {
   connection("game", "pending", "Connecting");
   text("#feed-status", "Connecting to the local game. Allow loopback access if prompted."); visible("#feed-status", true);
   text("#map-status", "Connecting to the local game map…");
-  chatStatus = "connecting"; renderReports();
+  chatStatus = "connecting"; diagnostics.record({ type: "status", chat: "connecting" }); renderReports();
   stopChat = watchChat(update => {
     const statusChanged = chatStatus !== update.status;
     chatStatus = update.status;
+    if (statusChanged) diagnostics.record({ type: "status", chat: update.status });
     if (update.reset) clearLocalReports();
     let reportsChanged = false;
     for (const message of update.fresh) {
       const report = parseSighting(message);
-      if (!report) continue;
-      reportsChanged = true;
-      if (prefs.playerStats) profiles.add(report.player);
-      addReport(localReports, report);
-      const { player, aircraft, grid, altitudeM, reporter } = report;
-      if (update.relayFresh) squad?.sighting({ player, aircraft, grid, altitudeM, reporter });
+      let relayed = false, reason: string | undefined;
+      if (report) {
+        reportsChanged = true;
+        if (prefs.playerStats) profiles.add(report.player);
+        addReport(localReports, report);
+        const { player, aircraft, grid, altitudeM, reporter } = report;
+        if (!update.relayFresh) reason = "not-relay-fresh";
+        else if (!squad) reason = "no-squad";
+        else if (squad.sighting({ player, aircraft, grid, altitudeM, reporter })) relayed = true;
+        else reason = !selfId ? "not-joined" : combatAdvertised === false ? "no-combat" : "squad-not-sent";
+      } else if (isCalloutMessage(message.msg)) reason = "not-parsed";
+      if (report || reason === "not-parsed") diagnostics.record({ type: "callout", msg: message.msg, sender: message.sender, channel: message.channel, enemy: message.enemy, parsed: report ? { player: report.player, aircraft: report.aircraft, grid: report.grid, altitudeM: report.altitudeM, reporter: report.reporter } : null, relayed, ...(reason ? { reason } : {}) });
     }
     if (statusChanged || reportsChanged || update.reset) rebuildReports();
   });
@@ -442,6 +468,7 @@ function section(name: string): void {
 $("#open-settings").addEventListener("click", () => {
   for (const name of ["player", ...Object.keys(choices)] as (keyof Preferences)[]) field(name).value = String(prefs[name]);
   (field("playerStats") as HTMLInputElement).checked = prefs.playerStats;
+  (field("diagnostics") as HTMLInputElement).checked = prefs.diagnostics;
   field("endpoint").value = GAME_ORIGIN; section("configuration"); dialog.showModal();
 });
 document.querySelectorAll<HTMLButtonElement>("[data-section]").forEach(button => button.addEventListener("click", () => section(button.dataset.section!)));
@@ -453,7 +480,7 @@ form.addEventListener("submit", event => {
   player.setCustomValidity(displayName(player.value) ? "" : "Enter a name of up to 32 characters without control characters.");
   if (!player.checkValidity()) { section("configuration"); player.reportValidity(); return; }
   const candidate = Object.fromEntries(["player", ...Object.keys(choices)].map(name => [name, field(name).value]));
-  prefs = preferences({ ...prefs, ...candidate, playerStats: (field("playerStats") as HTMLInputElement).checked }); if (!prefs.playerStats) profiles.clear(); savePrefs(); dialog.close(); syncPublishing();
+  prefs = preferences({ ...prefs, ...candidate, playerStats: (field("playerStats") as HTMLInputElement).checked, diagnostics: (field("diagnostics") as HTMLInputElement).checked }); if (!prefs.playerStats) profiles.clear(); diagnostics.setEnabled(prefs.diagnostics); if (!prefs.diagnostics) altitudeDrops.clear(); diagnostics.setPlayer(prefs.player); savePrefs(); dialog.close(); syncPublishing();
   renderInstruments(); renderSquad(); renderReports();
   if (squad) text("#squad-status", "Preferences saved. Player name changes apply on rejoin.");
 });

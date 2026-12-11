@@ -31,12 +31,13 @@ export function connectSquad(options: {
   let combat = false;
   options.onStatus("connecting");
 
-  function send(message: ClientMessage): void {
-    if (socket.readyState !== WebSocket.OPEN) return;
+  function send(message: ClientMessage): boolean {
+    if (socket.readyState !== WebSocket.OPEN) return false;
     // A congested connection cannot guarantee delivery of a clear. Disconnect
     // instead, so the room removes this member and their last sample.
-    if (socket.bufferedAmount >= 8192) return socket.close(1000, "Connection congested");
+    if (socket.bufferedAmount >= 8192) { socket.close(1000, "Connection congested"); return false; }
     socket.send(JSON.stringify(message));
+    return true;
   }
 
   socket.addEventListener("open", () => send({ type: "join", name }));
@@ -57,9 +58,10 @@ export function connectSquad(options: {
     publish(sample: Telemetry | null) {
       if (joined) send({ type: "telemetry", sample });
     },
-    sighting(sighting: RoomSighting) {
+    sighting(sighting: RoomSighting): boolean {
       const normalized = roomSighting(sighting);
-      if (joined && combat && normalized) send({ type: "sighting", sighting: normalized });
+      if (!joined || !combat || !normalized) return false;
+      return send({ type: "sighting", sighting: normalized });
     },
     kills(kills: number | null) {
       if (joined && combat) send({ type: "kills", kills });

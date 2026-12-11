@@ -3,7 +3,9 @@ import { normalizeTelemetry, readTelemetry } from "../src/client/telemetry.ts";
 import { createRoomKey, isRoomKey, parseClientMessage, roomSighting } from "../src/shared/protocol.ts";
 import { connectSquad, inviteKey, inviteUrl } from "../src/client/squad.ts";
 import { addHistory, altitude, bearing, climb, climbAngle, defaults, emptyHistories, preferences, speed, temperature } from "../src/client/derived.ts";
-import { mergeSighting, normalizeChat, parseSighting, stripGameColors } from "../src/client/chat.ts";
+import { altitudeConflict, altitudeDropTracker, isCalloutMessage, mergeSighting, normalizeChat, parseSighting, stripGameColors } from "../src/client/chat.ts";
+import { escapeInvisible, sightingDiagnostics } from "../src/client/diagnostics.ts";
+import { diagnostics, diagnosticsBatch } from "../src/worker/diagnostics.ts";
 import { CONTACT_LIMIT, contactCrop, mapContacts, mapGeneration, mapMetadata, watchMap } from "../src/client/map.ts";
 
 const sampleOwn = { aircraft: "test", iasKph: 286, tasKph: 304, altitudeM: 2450, headingDeg: 74, climbMps: 4.2, throttlePct: 87, waterTempC: 91, oilTempC: 78, propPitch: null, manifoldPressure: null };
@@ -28,6 +30,53 @@ test("combat payloads are bounded and stripped; height enrichment cannot persist
   expect(mergeSighting({ ...rich, reporter: "=TAG= <color=red>Pilot</color>" }, incomplete).altitudeM).toBe(4000);
 });
 
+test("altitudeConflict names each reason merges previously conflated, and callout detection is bounded", () => {
+  const rich = { key: "enemy", player: "Enemy", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Pilot", receivedAt: 1000 };
+  const incomplete = { ...rich, altitudeM: null, receivedAt: 2000 };
+  expect(altitudeConflict(rich, incomplete)).toBeNull();
+  expect(altitudeConflict({ ...rich, aircraft: "Other" }, { ...incomplete, aircraft: "Different", grid: "E4" })).toBe("aircraft");
+  expect(altitudeConflict(rich, { ...incomplete, grid: "E4" })).toBe("grid");
+  expect(altitudeConflict(rich, { ...incomplete, reporter: "Other" })).toBe("reporter");
+  expect(altitudeConflict(rich, { ...incomplete, receivedAt: 10000 })).toBe("age");
+  expect(altitudeConflict({ ...rich, receivedAt: 5000, altitudeAt: 1000 }, { ...incomplete, receivedAt: 9500 })).toBe("age");
+  expect(altitudeConflict(incomplete, { ...incomplete, receivedAt: 3000 })).toBeNull();
+  expect(altitudeConflict(rich, { ...rich, receivedAt: 2000 })).toBeNull();
+  expect(altitudeConflict({ ...rich, reporter: "=TAG= <color=red>Pilot</color>" }, incomplete)).toBeNull();
+  expect(altitudeConflict(undefined, incomplete)).toBeNull();
+  for (const verb of ["I'm attacking", "Assaulting", "Starting combat with", "Engaging with", "Attack", "Destroy", "Eliminate", "Someone, attack"]) {
+    expect(isCalloutMessage(`<color=red>${verb} Target(Plane)!</color>`)).toBe(true);
+  }
+  expect(isCalloutMessage("report ALT. 3000 m")).toBe(true);
+  expect(isCalloutMessage("halt. 3000 m")).toBe(false);
+  expect(isCalloutMessage("hello")).toBe(false);
+  expect(isCalloutMessage("Attacker spotted")).toBe(false);
+  expect(isCalloutMessage("Attention to the designated grid square! [F7]")).toBe(false);
+});
+
+test("altitude drop tracker records each distinct pair once, clears, and evicts the oldest", () => {
+  const rich = { key: "enemy", player: "Enemy", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Pilot", receivedAt: 1000 };
+  const incomplete = { ...rich, altitudeM: null, receivedAt: 2000 };
+  const tracker = altitudeDropTracker();
+  // The same pair seen by a later rebuild must not emit a second altitude-dropped event.
+  expect(tracker.seen(rich, incomplete, "grid")).toBe(false);
+  expect(tracker.seen(rich, incomplete, "grid")).toBe(true);
+  expect(tracker.seen(rich, { ...incomplete, receivedAt: 3000 }, "grid")).toBe(false);
+  expect(tracker.seen(rich, incomplete, "aircraft")).toBe(false);
+  expect(tracker.seen({ ...rich, receivedAt: 5000, altitudeAt: 1000 }, incomplete, "age")).toBe(false);
+  expect(tracker.seen({ ...rich, receivedAt: 5000, altitudeAt: 2000 }, incomplete, "age")).toBe(false);
+  tracker.clear();
+  expect(tracker.seen(rich, incomplete, "grid")).toBe(false);
+  expect(tracker.seen(rich, incomplete, "grid")).toBe(true);
+
+  const bounded = altitudeDropTracker(2);
+  expect(bounded.seen(rich, { ...incomplete, receivedAt: 2000 }, "grid")).toBe(false);
+  expect(bounded.seen(rich, { ...incomplete, receivedAt: 3000 }, "grid")).toBe(false);
+  expect(bounded.seen(rich, { ...incomplete, receivedAt: 4000 }, "grid")).toBe(false);
+  // The oldest entry was evicted, so its pair is treated as new again.
+  expect(bounded.seen(rich, { ...incomplete, receivedAt: 2000 }, "grid")).toBe(false);
+  expect(bounded.seen(rich, { ...incomplete, receivedAt: 2000 }, "grid")).toBe(true);
+});
+
 test("combat publication is gated by the nullable welcome capability", () => {
   const oldSocket = globalThis.WebSocket, oldLocation = globalThis.location;
   let last!: FakeSocket;
@@ -43,12 +92,16 @@ test("combat publication is gated by the nullable welcome capability", () => {
     globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
     Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost" } });
     const connect = () => connectSquad({ roomKey: "a".repeat(32), name: "Pilot", onStatus() {}, onMessage() {} });
+    const report = { player: "Target", aircraft: "Plane", grid: null, altitudeM: null, reporter: null };
     const old = connect(); last.message({ type: "welcome", selfId: "1", members: [] });
-    old.kills(1); old.sighting({ player: "Target", aircraft: "Plane", grid: null, altitudeM: null, reporter: null });
+    old.kills(1); expect(old.sighting(report)).toBe(false);
     expect(last.sent).toEqual([]);
     const current = connect(); last.message({ type: "welcome", selfId: "1", members: [], kills: null });
-    current.kills(0); current.sighting({ player: "Target", aircraft: "Plane", grid: null, altitudeM: null, reporter: null });
-    expect(last.sent).toEqual([{ type: "kills", kills: 0 }, { type: "sighting", sighting: { player: "Target", aircraft: "Plane", grid: null, altitudeM: null, reporter: null } }]);
+    current.kills(0); expect(current.sighting(report)).toBe(true);
+    expect(last.sent).toEqual([{ type: "kills", kills: 0 }, { type: "sighting", sighting: report }]);
+    last.readyState = 0; expect(current.sighting(report)).toBe(false);
+    last.readyState = 1; last.bufferedAmount = 8192; expect(current.sighting(report)).toBe(false);
+    expect(last.sent).toHaveLength(2);
   } finally {
     globalThis.WebSocket = oldSocket;
     Object.defineProperty(globalThis, "location", { configurable: true, value: oldLocation });
@@ -60,6 +113,13 @@ describe("dashboard readings and settings", () => {
     expect(preferences({}).shareInstruments).toBe(true);
     expect(preferences({ shareInstruments: false }).shareInstruments).toBe(false);
     expect(preferences({ shareInstruments: "false" }).shareInstruments).toBe(true);
+  });
+  test("sighting diagnostics default off and survives validated saved preferences", () => {
+    expect(defaults.diagnostics).toBe(false);
+    expect(preferences({}).diagnostics).toBe(false);
+    expect(preferences({ diagnostics: true }).diagnostics).toBe(true);
+    expect(preferences({ diagnostics: false }).diagnostics).toBe(false);
+    expect(preferences({ diagnostics: "true" }).diagnostics).toBe(false);
   });
   test("converts units, preserves missing readings, and validates stored preferences", () => {
     const prefs = preferences({ speed: "mph", altitude: "ft", climb: "ftmin", temp: "f", distance: "nm", player: "  Ace  " });
@@ -353,6 +413,190 @@ test("player stats endpoint forwards only a bounded nickname and honors provider
     const limited = { PLAYER_STATS_LIMIT: { limit: async () => ({ success: false }) } } as any;
     expect((await playerStats(request('{"nickname":"Ace_1"}'), limited, url)).status).toBe(429);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("diagnostics validator and endpoint accept sanitized batches and reject invalid or oversize ones", async () => {
+  const session = "123e4567-e89b-42d3-a456-426614174000";
+  const good = {
+    session, room: "0123456789abcdef", player: "Pilot", secret: "drop-me",
+    events: [
+      { type: "callout", at: 1700000000000, msg: "Attack Target(Plane)! [D4, alt. 4000 m]", sender: "Scout", channel: "Team", enemy: false, parsed: { player: "Target", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Scout", secret: "drop-me" }, relayed: false, reason: "no-combat", secret: "drop-me" },
+      { type: "room-sighting", at: 1700000000001, player: "Target", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Scout", secret: "drop-me" },
+      { type: "altitude-dropped", at: 1700000000002, reason: "grid", previous: { aircraft: "Plane", grid: "D4", reporter: "Scout", receivedAt: 1000, altitudeM: 4000 }, next: { aircraft: "Plane", grid: "E4", reporter: "Scout", receivedAt: 2000, altitudeM: null, secret: "drop-me" } },
+      { type: "status", at: 1700000000003, chat: "live" },
+      { type: "status", at: 1700000000004, squad: "joined", combat: true },
+      { type: "status", at: 1700000000005, clear: "map-reset" },
+    ],
+  };
+  expect(diagnosticsBatch(good)).toEqual({
+    session, room: "0123456789abcdef", player: "Pilot",
+    events: [
+      { type: "callout", at: 1700000000000, msg: "Attack Target(Plane)! [D4, alt. 4000 m]", sender: "Scout", channel: "Team", enemy: false, parsed: { player: "Target", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Scout" }, relayed: false, reason: "no-combat" },
+      { type: "room-sighting", at: 1700000000001, player: "Target", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Scout" },
+      { type: "altitude-dropped", at: 1700000000002, reason: "grid", previous: { aircraft: "Plane", grid: "D4", reporter: "Scout", receivedAt: 1000, altitudeM: 4000 }, next: { aircraft: "Plane", grid: "E4", reporter: "Scout", receivedAt: 2000, altitudeM: null } },
+      { type: "status", at: 1700000000003, chat: "live" },
+      { type: "status", at: 1700000000004, squad: "joined", combat: true },
+      { type: "status", at: 1700000000005, clear: "map-reset" },
+    ],
+  });
+  expect(diagnosticsBatch({ ...structuredClone(good), room: null })?.room).toBeNull();
+  const rejects: Array<(batch: any) => void> = [
+    batch => { batch.session = "not-a-uuid"; },
+    batch => { batch.session = "a".repeat(32); },
+    batch => { batch.room = "a".repeat(32); },
+    batch => { batch.room = "0123456789ABCDEF"; },
+    batch => { batch.room = "xyz"; },
+    batch => { batch.player = "Bad\u0000Pilot"; },
+    batch => { batch.player = "x".repeat(33); },
+    batch => { batch.events = []; },
+    batch => { batch.events[0].type = "mystery"; },
+    batch => { batch.events[0].msg = `Attack\u0001Target(Plane)!`; },
+    batch => { batch.events[0].sender = "Scout\u007f"; },
+    batch => { batch.events[0].msg = "x".repeat(513); },
+    batch => { batch.events[0].reason = "whatever"; },
+    batch => { delete batch.events[0].reason; },
+    batch => { batch.events = Array.from({ length: 101 }, () => ({ type: "status", at: 1, chat: "live" })); },
+    batch => { batch.events[3] = { type: "status", at: 1 }; },
+    batch => { batch.events[2].reason = "altitude"; },
+    batch => { batch.events[1].at = "now"; },
+  ];
+  for (const mutate of rejects) {
+    const batch = structuredClone(good) as any;
+    mutate(batch);
+    expect(diagnosticsBatch(batch)).toBeNull();
+  }
+
+  const logs: string[] = [], limitKeys: string[] = [];
+  let limited = false;
+  const originalLog = console.log;
+  console.log = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
+  const env = { DIAGNOSTICS_LIMIT: { limit: async ({ key }: { key: string }) => { limitKeys.push(key); return { success: !limited }; } } } as any;
+  const url = new URL("https://example.test/api/diagnostics");
+  const request = (body: unknown, init: { method?: string; origin?: string; contentType?: string } = {}) => new Request(url, {
+    method: init.method ?? "POST",
+    headers: { Origin: init.origin ?? url.origin, "Content-Type": init.contentType ?? "application/json", "CF-Connecting-IP": "203.0.113.9" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  try {
+    expect((await diagnostics(request(good, { method: "GET" }), env, url)).status).toBe(405);
+    expect((await diagnostics(request(good, { origin: "https://other.test" }), env, url)).status).toBe(403);
+    expect((await diagnostics(request(good, { contentType: "text/plain" }), env, url)).status).toBe(400);
+    expect((await diagnostics(request("x".repeat(32_769)), env, url)).status).toBe(400);
+    expect((await diagnostics(request({ ...good, session: "bad" }), env, url)).status).toBe(400);
+    expect((await diagnostics(request(good), env, url)).status).toBe(204);
+    expect(limitKeys).toEqual(["203.0.113.9"]);
+    expect(logs).toHaveLength(good.events.length);
+    expect(logs.map(line => JSON.parse(line))).toEqual(diagnosticsBatch(good)!.events.map(event => ({ diagnostic: "sighting", session, room: "0123456789abcdef", player: "Pilot", ...event })));
+    expect(logs.join("\n")).not.toContain("203.0.113.9");
+    expect(logs.join("\n")).not.toContain("drop-me");
+    limited = true;
+    expect((await diagnostics(request(good), env, url)).status).toBe(429);
+    expect(logs).toHaveLength(good.events.length);
+  } finally { console.log = originalLog; }
+});
+
+test("sighting diagnostics stay opt-in, hash the room, bound the buffer, and drop failed sends", async () => {
+  const originalFetch = globalThis.fetch, originalInterval = globalThis.setInterval, originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+  const bodies: string[] = [];
+  let tick: () => void = () => {};
+  const yieldFlush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  globalThis.setInterval = ((fn: TimerHandler) => { tick = fn as () => void; return 0 as unknown as ReturnType<typeof setInterval>; }) as typeof setInterval;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    bodies.push(String(init?.body ?? ""));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const callout = (msg: string) => ({ type: "callout" as const, msg, sender: null, channel: null, enemy: false, parsed: null, relayed: false, reason: "not-parsed" });
+  const key = "ab".repeat(16);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  const room = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  try {
+    const diag = sightingDiagnostics();
+    diag.setPlayer("Pilot");
+    diag.record(callout("off")); tick(); await yieldFlush();
+    expect(bodies).toEqual([]);
+    diag.setEnabled(true);
+    diag.setRoom(key);
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    await yieldFlush();
+    diag.record(callout("hashed")); tick(); await yieldFlush();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain(key);
+    expect(JSON.parse(bodies[0]!)).toMatchObject({ player: "Pilot", room, events: [{ type: "callout", msg: "hashed", relayed: false, reason: "not-parsed" }] });
+    expect(JSON.parse(bodies[0]!).session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect(room).not.toBe(key.slice(0, 16));
+
+    diag.record(callout("discard-me"));
+    diag.setEnabled(false); diag.setEnabled(true); tick(); await yieldFlush();
+    expect(bodies).toHaveLength(1);
+    for (let i = 1; i <= 101; i++) diag.record(callout(String(i)));
+    tick(); await yieldFlush();
+    expect(JSON.parse(bodies[1]!).events.map((event: { msg: string }) => event.msg)).toEqual(Array.from({ length: 100 }, (_, i) => String(i + 2)));
+
+    globalThis.fetch = (async () => { throw new Error("offline"); }) as typeof fetch;
+    diag.record(callout("dropped")); tick(); await yieldFlush();
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    tick(); await yieldFlush();
+    expect(bodies.join("\n")).not.toContain("dropped");
+
+    crypto.subtle.digest = () => Promise.reject(new Error("digest unavailable")) as Promise<ArrayBuffer>;
+    diag.setRoom("cd".repeat(16));
+    await yieldFlush();
+    diag.record(callout("no-hash")); tick(); await yieldFlush();
+    expect(JSON.parse(bodies.at(-1)!).room).toBeNull();
+    expect(bodies.at(-1)).not.toContain("cd".repeat(16));
+  } finally {
+    crypto.subtle.digest = originalDigest;
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalInterval;
+  }
+});
+
+test("diagnostics escaping makes invisible raw game text visible, truncates after escaping, and passes validation", async () => {
+  expect(escapeInvisible("a b\u00A0c")).toBe("a b\\u{00A0}c");
+  expect(escapeInvisible("x\u202Fy\u200Bz\u0001")).toBe("x\\u{202F}y\\u{200B}z\\u{0001}");
+  const originalFetch = globalThis.fetch, originalInterval = globalThis.setInterval;
+  const bodies: string[] = [];
+  let tick: () => void = () => {};
+  const yieldFlush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  globalThis.setInterval = ((fn: TimerHandler) => { tick = fn as () => void; return 0 as unknown as ReturnType<typeof setInterval>; }) as typeof setInterval;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    bodies.push(String(init?.body ?? ""));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  try {
+    const diag = sightingDiagnostics();
+    diag.setPlayer("Pilot"); diag.setEnabled(true);
+    diag.record({ type: "callout", msg: "Attack Target(Plane)! [D4, alt.\u00A04\u202F200\u200Bm\u0001]", sender: "Scout\u00A0One", channel: "Team", enemy: false, parsed: { player: "Tar\u00A0get", aircraft: "Pla\u200Bne", grid: "D4", altitudeM: 4200, reporter: "Scout\u00A0One" }, relayed: true });
+    diag.record({ type: "room-sighting", player: "Tar\u00A0get", aircraft: "Pla\u200Bne", grid: "D4", altitudeM: 4200, reporter: "Scout\u202F" });
+    diag.record({ type: "callout", msg: `${"x".repeat(509)}\u00A0yyyy`, sender: `${"s".repeat(127)}\u00A0zz`, channel: null, enemy: false, parsed: null, relayed: false, reason: "not-parsed" });
+    diag.record({ type: "callout", msg: `${"x".repeat(511)}\u{1F600}`, sender: null, channel: null, enemy: false, parsed: null, relayed: false, reason: "not-parsed" });
+    tick(); await yieldFlush();
+    expect(bodies).toHaveLength(1);
+    const body = JSON.parse(bodies[0]!);
+    const [callout, roomSighting, long, clipped] = body.events;
+    expect(callout.msg).toBe("Attack Target(Plane)! [D4, alt.\\u{00A0}4\\u{202F}200\\u{200B}m\\u{0001}]");
+    expect(callout.sender).toBe("Scout\\u{00A0}One");
+    // Parsed names are escaped too (a \p{C} there must not 400 the whole batch); the format-validated grid is left alone.
+    expect(callout.parsed.player).toBe("Tar\\u{00A0}get");
+    expect(callout.parsed.aircraft).toBe("Pla\\u{200B}ne");
+    expect(callout.parsed.reporter).toBe("Scout\\u{00A0}One");
+    expect(callout.parsed.grid).toBe("D4");
+    expect(roomSighting.player).toBe("Tar\\u{00A0}get");
+    expect(roomSighting.aircraft).toBe("Pla\\u{200B}ne");
+    expect(roomSighting.reporter).toBe("Scout\\u{202F}");
+    // Truncation happens after escaping, so the endpoint bounds still hold.
+    expect(long.msg).toHaveLength(512);
+    expect(long.sender).toHaveLength(128);
+    // A trailing surrogate pair must not be split into a control character the worker would reject.
+    expect(clipped.msg).toBe("x".repeat(511));
+    expect(diagnosticsBatch(body)).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalInterval;
+  }
 });
 
 describe("local HUD kill feed", () => {
