@@ -143,7 +143,7 @@ test("responsive live layout, accessible icon controls and native map aspect", a
         expect(layout.instruments.top).toBeGreaterThanOrEqual(layout.sightings.bottom);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-      expect(layout.ias).toBe(width <= 700 ? "32px" : "40px");
+      expect(layout.ias).toBe(width <= 700 ? "28px" : "35px");
       if (width === 1440) expect(await page.locator(".squad table").evaluate(el => getComputedStyle(el).display)).toBe("table");
       if (width === 1024 || width === 390) expect(await page.locator(".squad table").evaluate(el => getComputedStyle(el).display)).toBe("block");
       await page.evaluate(() => { document.documentElement.style.fontSize = "24px"; });

@@ -12,6 +12,7 @@
   box-sizing: border-box;
 }
 html {
+  font-size: 87.5%;
   scroll-behavior: smooth;
 }
 body {
@@ -532,7 +533,7 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   .squad tbody td[data-label]::before { content: attr(data-label); font-size: 1rem; font-weight: 500; color: #455e57; }
 }
 @media (min-width: 701px) and (orientation: landscape) {
-  .page { grid-template-columns: minmax(0, 58fr) minmax(0, 42fr); grid-template-areas: "squad squad" "map sightings" "map instruments"; grid-template-rows: auto max-content max-content; }
+  .page { grid-template-columns: minmax(0, 54fr) minmax(0, 46fr); grid-template-areas: "squad squad" "map sightings" "map instruments"; grid-template-rows: auto max-content max-content; }
 }
 @media (max-width: 1100px) { body { --sidebar-width: 94px; } .sidebar-action { font-size: 14px; } }
 @media (max-width: 700px) {
