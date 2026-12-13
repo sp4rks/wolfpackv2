@@ -137,8 +137,10 @@ test("responsive live layout, accessible icon controls and native map aspect", a
         expect(layout.sightings.left).toBeCloseTo(layout.instruments.left, 0);
         expect(layout.sightings.width).toBeCloseTo(layout.instruments.width, 0);
         expect(layout.sightings.bottom).toBeLessThanOrEqual(layout.instruments.top);
-        expect(layout.map.width / (layout.map.width + layout.sightings.width)).toBeGreaterThan(.5);
+        expect(layout.map.width / (layout.map.width + layout.sightings.width)).toBeCloseTo(0.432, 3)
       } else {
+        expect(layout.map.width / layout.squad.width).toBeCloseTo(0.8, 3)
+        expect(layout.map.left - layout.squad.left).toBeCloseTo(layout.squad.right - layout.map.right, 0)
         expect(layout.sightings.top).toBeGreaterThanOrEqual(layout.map.bottom);
         expect(layout.instruments.top).toBeGreaterThanOrEqual(layout.sightings.bottom);
       }
@@ -590,7 +592,7 @@ test("automatic game polling, reconnect and squad publishing remain independent"
 
 test("populated sightings reflow within a narrow landscape pane", async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
-  const page = await instance.newPage({ viewport: { width: 1024, height: 768 } });
+  const page = await instance.newPage({ viewport: { width: 860, height: 768 } })
   try {
     await referenceFixtures(page.context());
     let messages = [{ id: 1, msg: "baseline", sender: "Scout", enemy: false }];
