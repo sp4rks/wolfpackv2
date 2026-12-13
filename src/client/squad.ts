@@ -18,7 +18,10 @@ export function inviteUrl(roomKey: string, origin = location.origin): URL {
 export function connectSquad(options: {
   roomKey: string;
   name: string;
-  onStatus: (status: SquadStatus) => void;
+  /** Include the socket close code on disconnect so the dashboard can distinguish transient failures. */
+  onStatus: (status: SquadStatus, closeCode?: number) => void
+
+  /** Deliver messages from the current socket after processing any welcome. */
   onMessage: (message: ServerMessage) => void;
 }) {
   const name = displayName(options.name);
@@ -50,9 +53,9 @@ export function connectSquad(options: {
     }
     options.onMessage(message);
   });
-  socket.addEventListener("close", () => {
+  socket.addEventListener('close', event => {
     joined = false;
-    options.onStatus("disconnected");
+    options.onStatus('disconnected', event.code)
   });
   return {
     publish(sample: Telemetry | null) {

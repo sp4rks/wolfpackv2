@@ -24,7 +24,10 @@ install and no account to create.
 
 If your instruments don’t show up, check that the game is running and that your
 browser allows local network access for Wolf Pack. Select **Reconnect** if you’ve
-joined a squad, or reload the page if you haven’t.
+joined a squad, or reload the page if you haven’t. If a joined squad loses its
+connection unexpectedly, Wolf Pack retries once after a second for temporary
+network or server failures. Select **Rejoin squad** if it stays disconnected.
+Rejoining leaves the game feed running and skips any calls missed while offline.
 
 ## What gets shared?
 
@@ -34,7 +37,10 @@ off **Share flight instruments with squad**, and select **Save squad preferences
 
 While joined, supported fresh friendly radio calls automatically share only the
 parsed target, aircraft, grid, altitude and game-reported caller. Caller names
-are not authenticated. Sightings expire in the room view; buffered chat,
+are not authenticated. Squad-only sightings expire after two minutes. When your
+game and a squadmate report the same call within eight seconds, the dashboard
+keeps the missing grid or altitude with your local sighting until you leave the
+squad or the sighting changes. Buffered chat,
 already-observed prejoin sightings, and retry recovery backfill are not replayed.
 The instrument toggle does not control this sharing.
 Raw chat and HUD messages, map and anonymous aircraft positions stay local, except for the optional sighting diagnostics below.

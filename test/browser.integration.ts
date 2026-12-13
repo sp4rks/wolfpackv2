@@ -798,11 +798,8 @@ test("game retries transient errors and recovers from permission denial on reloa
   await context.close();
 }, 30000);
 
-test("reconnect requires a successful join, survives connection loss and ignores old sockets", async () => {
-  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
-  const context = await browser.newContext();
-  await referenceFixtures(context);
-  const page = await context.newPage();
+// Control welcome and close timing without relying on a real network failure.
+async function installFakeSquad(page: Page) {
   await page.addInitScript(() => {
     class FakeSocket extends EventTarget {
       static OPEN = 1;
@@ -817,6 +814,84 @@ test("reconnect requires a successful join, survives connection loss and ignores
     }
     (window as any).WebSocket = FakeSocket;
   });
+}
+
+test('matching room details survive expiry in either arrival order but stay in the current squad', async () => {
+  browser ??= await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true,
+  })
+  const context = await browser.newContext()
+
+  try {
+    const page = await context.newPage()
+    const chat: { id: number; msg: string; sender: string }[] = []
+
+    await installFakeSquad(page)
+    await page.addInitScript(() =>
+      localStorage.setItem('wolfpack-v2-preferences', JSON.stringify({ playerStats: false })))
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: new URL(route.request().url()).pathname === '/gamechat' ? chat : { valid: false },
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+    await page.goto(origin)
+    await waitText(page, '#sighting-empty', 'Waiting for a new English')
+    await openSquad(page)
+    await page.locator('#enter').click()
+    await page.evaluate(() => {
+      const socket = (window as any).sockets[0]
+
+      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({
+        type: 'welcome', selfId: 'me', members: [], kills: null,
+      }) }))
+    })
+
+    // Inject a rich squad copy or a later bare echo of the same radio call.
+    const receive = (player: string, bare = false) => page.evaluate(({ player, bare }) => {
+      const sighting = {
+        player, aircraft: 'Plane', reporter: 'Pilot', grid: bare ? null : 'D4', altitudeM: bare ? null : 4000,
+      }
+
+      ;(window as any).sockets[0].dispatchEvent(new MessageEvent('message', {
+        data: JSON.stringify({ type: 'sighting', sighting }),
+      }))
+    }, { player, bare })
+
+    await receive('RoomFirst')
+    chat.push({ id: 1, msg: 'Attack RoomFirst(Plane)!', sender: 'Pilot' },
+      { id: 2, msg: 'Attack LocalFirst(Plane)!', sender: 'Pilot' })
+    await waitText(page, '#sighting-rows', 'LocalFirst')
+    await receive('LocalFirst')
+    await receive('LocalFirst', true)
+    await receive('RoomFirst', true)
+    await receive('RemoteOnly')
+    const richRows = page.locator('#sighting-rows tr').filter({ hasText: 'D4 · 4,000' })
+
+    expect(await richRows.count()).toBe(3)
+    await page.evaluate(() => {
+      const now = Date.now.bind(Date)
+
+      Date.now = () => now() + 121_000
+    })
+    await page.waitForFunction(() => !document.querySelector('#sighting-rows')?.textContent?.includes('RemoteOnly'))
+    expect(await richRows.count()).toBe(2)
+    await openSquad(page)
+    await page.locator('#leave').click()
+    expect(await page.locator('#sighting-rows tr').filter({ hasText: 'Unknown · Unknown' }).count()).toBe(2)
+  } finally {
+    await context.close()
+  }
+}, 30000)
+
+test("reconnect requires a successful join, survives connection loss and ignores old sockets", async () => {
+  browser ??= await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true,
+  })
+  const context = await browser.newContext()
+
+  await referenceFixtures(context)
+  const page = await context.newPage()
+
+  await installFakeSquad(page)
   await page.route("http://127.0.0.1:8111/**", async route => {
     const path = new URL(route.request().url()).pathname;
     await route.fulfill({ contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify(path === "/gamechat" ? [] : { valid: false }) });
@@ -832,7 +907,7 @@ test("reconnect requires a successful join, survives connection loss and ignores
   await openSquad(page); await page.locator("#enter").click();
   expect(await page.locator("#squad-status").textContent()).toContain("Connecting");
   expect(await page.locator("#reconnect").isHidden()).toBe(true);
-  await page.evaluate(() => (window as any).sockets[0].dispatchEvent(new Event("close")));
+  await page.evaluate(() => (window as any).sockets[0].dispatchEvent(new CloseEvent('close', { code: 1006 })))
   await waitText(page, "#squad-status", "Rejoin squad");
   expect(await page.locator("#reconnect").isHidden()).toBe(true);
   await page.locator("#enter").click();
@@ -868,6 +943,32 @@ test("reconnect requires a successful join, survives connection loss and ignores
   expect(await page.evaluate(() => (window as any).sockets.length)).toBe(3);
   await openSquad(page); await page.locator("#enter").click();
   expect(await page.evaluate(() => (window as any).sockets[3].protocols[1] === (window as any).sockets[2].protocols[1])).toBe(true);
+
+  // Only an established connection gets a single retry. Rejoining must reuse the room and leave game polling alone.
+  const loseConnection = (code: number) => page.evaluate(code => {
+    const socket = (window as any).sockets.at(-1)
+    const welcome = { type: 'welcome', selfId: 'me', members: [], kills: null }
+
+    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(welcome) }))
+    socket.dispatchEvent(new CloseEvent('close', { code }))
+  }, code)
+
+  await loseConnection(1006)
+  await waitText(page, '#squad-status', 'Retrying')
+  await page.waitForFunction(() => (window as any).sockets.length === 5)
+  expect(await page.evaluate(() =>
+    (window as any).sockets[4].protocols[1] === (window as any).sockets[3].protocols[1])).toBe(true)
+  await loseConnection(1011)
+  await waitText(page, '#squad-status', 'Rejoin squad')
+  await page.locator('#enter').click()
+  await loseConnection(1008)
+  await waitText(page, '#squad-status', 'Rejoin squad')
+  await page.locator('#enter').click()
+  await loseConnection(1012)
+  await waitText(page, '#squad-status', 'Retrying')
+  await page.locator('#leave').click()
+  await page.waitForTimeout(1200)
+  expect(await page.evaluate(() => (window as any).sockets.length)).toBe(7)
   await context.close();
 }, 30000);
 

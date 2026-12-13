@@ -2,20 +2,43 @@ import { killIdentity, record } from "../shared/protocol.ts";
 import { GAME_ORIGIN, POLL_MS } from "./telemetry.ts";
 
 export type ChatMessage = { id: number; msg: string; sender: string | null; channel: string | null; enemy: boolean; receivedAt: number | null };
-export type Sighting = { key: string; player: string; aircraft: string; reporter: string | null; grid: string | null; altitudeM: number | null; receivedAt: number; altitudeAt?: number };
+export type Sighting = {
+  key: string
+  player: string
+  aircraft: string
+  reporter: string | null
+  grid: string | null
+  altitudeM: number | null
+  receivedAt: number
+  gridAt?: number
+  altitudeAt?: number
+}
 const MAX_MESSAGES = 200;
 
 export type AltitudeConflict = "aircraft" | "grid" | "reporter" | "age";
 
+// Both fields belong to the same call. Compare the original observation time of each field separately.
+const duplicateWindow = 8000
+
+// The stores group by target. Reject conflicting details even inside the duplicate window.
+function callConflict(previous: Sighting, next: Sighting): AltitudeConflict | null {
+  if (previous.aircraft.trim().toLowerCase() !== next.aircraft.trim().toLowerCase()) return 'aircraft'
+  if (previous.grid && next.grid && previous.grid !== next.grid) return 'grid'
+  if (previous.reporter && next.reporter) {
+    const reporter = killIdentity(previous.reporter)
+
+    if (!reporter || reporter !== killIdentity(next.reporter)) return 'reporter'
+  }
+
+  return null
+}
+
 // Explain why a carried altitude cannot be preserved, or return null when it can.
 export function altitudeConflict(previous: Sighting | undefined, next: Sighting): AltitudeConflict | null {
-  if (!previous || next.altitudeM !== null || previous.altitudeM === null) return null;
-  const norm = (s: string) => s.trim().toLocaleLowerCase();
-  if (norm(previous.aircraft) !== norm(next.aircraft)) return "aircraft";
-  if (previous.grid && next.grid && previous.grid !== next.grid) return "grid";
-  if (previous.reporter && next.reporter && !(killIdentity(previous.reporter) !== null && killIdentity(previous.reporter) === killIdentity(next.reporter))) return "reporter";
-  const altitudeAt = previous.altitudeAt ?? previous.receivedAt;
-  return Math.abs(next.receivedAt - altitudeAt) <= 8000 ? null : "age";
+  if (!previous || next.altitudeM !== null || previous.altitudeM === null) return null
+  const altitudeAt = previous.altitudeAt ?? previous.receivedAt
+
+  return callConflict(previous, next) ?? (Math.abs(next.receivedAt - altitudeAt) > duplicateWindow ? 'age' : null)
 }
 
 export type AltitudeDropTracker = {
@@ -40,12 +63,23 @@ export function altitudeDropTracker(limit = 200): AltitudeDropTracker {
   };
 }
 
-// Preserve height only for the same closely timed call, never indefinitely
-// through a chain of incomplete updates.
+// Fill only missing fields, in either arrival order. An incomplete echo must never restart a field's clock.
 export function mergeSighting(previous: Sighting | undefined, next: Sighting): Sighting {
-  if (!previous || next.altitudeM !== null || previous.altitudeM === null) return next;
-  return altitudeConflict(previous, next) === null
-    ? { ...next, altitudeM: previous.altitudeM, altitudeAt: previous.altitudeAt ?? previous.receivedAt } : next;
+  if (!previous || previous.key !== next.key || callConflict(previous, next)) return next
+  const gridAt = previous.gridAt ?? previous.receivedAt
+  const altitudeAt = previous.altitudeAt ?? previous.receivedAt
+  const grid = next.grid === null && previous.grid !== null && Math.abs(next.receivedAt - gridAt) <= duplicateWindow
+  const height = next.altitudeM === null && previous.altitudeM !== null &&
+    Math.abs(next.receivedAt - altitudeAt) <= duplicateWindow
+
+  if (!grid && !height) return next
+
+  return {
+    ...next,
+    reporter: next.reporter ?? previous.reporter,
+    ...(grid && { grid: previous.grid, gridAt }),
+    ...(height && { altitudeM: previous.altitudeM, altitudeAt }),
+  }
 }
 
 // Reject malformed entries instead of allowing unbounded or non-text game data into the UI.

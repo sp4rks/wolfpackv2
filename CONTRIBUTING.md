@@ -147,14 +147,20 @@ The Spotter’s Index layout follows the readability snapshot from
   prejoin sightings, or retry recovery backfill is relayed. Recovery backfill
   may still appear locally, because its freshness cannot be established.
   The room broadcasts without storing history (diagnostics go to Worker logs,
-  never to room storage); receivers keep bounded
-  reports for 120 seconds. Compatible near-simultaneous calls retain their
-  richer altitude for up to eight seconds, not across incompatible reports.
+  never to room storage). Room-only reports expire after 120 seconds.
+  Compatible copies of the same call can supply missing grid and altitude in
+  either order within eight seconds of each field’s original observation.
+  Bare echoes do not restart that window. Matched details stay with the local
+  call after room expiry. Disconnecting discards those details and restores
+  the local data. Outgoing sightings always use the original parsed fields.
   Show only the reported grid and altitude, not an inferred position. During
   retries, existing chat and sightings are historical. A known map change or
   invalid map clears local and room reports. A chat ID restart clears local
   reports but leaves room reports until expiry, leave, or a known map reset.
-  Reconnect clears local reports and switches the room socket.
+  Reconnect clears local reports and switches the room socket. Once per
+  explicit join, a welcomed socket closing with code 1006, 1011, 1012 or 1013
+  triggers a squad-only retry after one second. Leaving, forgetting the room
+  or starting a new connection cancels the pending retry.
 
 - The Squad kill count is a bounded, in-memory observation of the HUD `damage`
   lane, never sender chat or a scoreboard. Nonempty sender records are ignored. It counts supported English active and

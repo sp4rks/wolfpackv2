@@ -30,6 +30,31 @@ test("combat payloads are bounded and stripped; height enrichment cannot persist
   expect(mergeSighting({ ...rich, reporter: "=TAG= <color=red>Pilot</color>" }, incomplete).altitudeM).toBe(4000);
 });
 
+test('grid and altitude keep separate observation times across compatible echoes', () => {
+  const rich = {
+    key: 'enemy', player: 'Enemy', aircraft: 'Plane', grid: 'D4', altitudeM: 4000, reporter: 'Pilot', receivedAt: 1000,
+  }
+  const bare = { ...rich, grid: null, altitudeM: null, receivedAt: 9000 }
+  const carried = mergeSighting(rich, bare)
+
+  expect(carried).toMatchObject({ grid: 'D4', altitudeM: 4000, gridAt: 1000, altitudeAt: 1000, receivedAt: 9000 })
+  expect(mergeSighting(carried, { ...bare, receivedAt: 9001 })).toMatchObject({ grid: null, altitudeM: null })
+  expect(mergeSighting({ ...rich, receivedAt: 9000 }, { ...bare, receivedAt: 1000 }))
+    .toMatchObject({ grid: 'D4', altitudeM: 4000, receivedAt: 1000 })
+  const newHeight = mergeSighting(rich, { ...bare, altitudeM: 4100 })
+  const newGrid = mergeSighting(rich, { ...bare, grid: 'D4' })
+
+  expect(mergeSighting(newHeight, { ...bare, receivedAt: 9001 })).toMatchObject({ grid: null, altitudeM: 4100 })
+  expect(mergeSighting(newGrid, { ...bare, receivedAt: 9001 })).toMatchObject({ grid: 'D4', altitudeM: null })
+
+  for (const conflict of [{ key: 'other' }, { aircraft: 'Other' }, { reporter: 'Wing' }, { receivedAt: 9001 }]) {
+    expect(mergeSighting(rich, { ...bare, ...conflict })).toMatchObject({ grid: null, altitudeM: null })
+  }
+  const anonymous = mergeSighting(rich, { ...bare, reporter: null, receivedAt: 1500 })
+
+  expect(mergeSighting(anonymous, { ...bare, reporter: 'Wing' })).toMatchObject({ grid: null, altitudeM: null })
+})
+
 test("altitudeConflict names each reason merges previously conflated, and callout detection is bounded", () => {
   const rich = { key: "enemy", player: "Enemy", aircraft: "Plane", grid: "D4", altitudeM: 4000, reporter: "Pilot", receivedAt: 1000 };
   const incomplete = { ...rich, altitudeM: null, receivedAt: 2000 };

@@ -49,6 +49,8 @@ let chatStatus: "disconnected" | "connecting" | "live" | "retrying" = "disconnec
 const liveReports = new Map<string, Sighting>();
 const localReports = new Map<string, Sighting>();
 const roomReports = new Map<string, Sighting>();
+// Keep a matched copy for the lifetime of that local call. Discard room details on leave without changing raw chat.
+let enrichedLocals = new WeakMap<Sighting, Sighting>()
 let roomKills: number | null | undefined;
 let combatAdvertised: boolean | null = null;
 let selectedKey: string | null = null;
@@ -223,10 +225,21 @@ function mergedReport(previous: Sighting | undefined, next: Sighting): Sighting 
   if (previous && merged.altitudeM === null && reason && prefs.diagnostics && !altitudeDrops.seen(previous, next, reason)) diagnostics.record({ type: "altitude-dropped", reason, previous: reportPick(previous), next: reportPick(next) });
   return merged;
 }
+// A local call can arrive before or after its richer room copy. Match at observation time, not at rebuild time.
 function rebuildReports(): void {
-  liveReports.clear();
-  const reports = [...localReports.values(), ...roomReports.values()].sort((a, b) => a.receivedAt - b.receivedAt);
-  for (const report of reports) liveReports.set(report.key, mergedReport(liveReports.get(report.key), report));
+  liveReports.clear()
+  const reports: Sighting[] = []
+
+  for (const local of localReports.values()) {
+    const enriched = mergeSighting(roomReports.get(local.key), local)
+
+    if (enriched !== local) enrichedLocals.set(local, enriched)
+    reports.push(enrichedLocals.get(local) ?? local)
+  }
+  reports.push(...roomReports.values())
+  reports.sort((a, b) => a.receivedAt - b.receivedAt)
+
+  for (const report of reports) liveReports.set(report.key, mergedReport(liveReports.get(report.key), report))
   if (!selectedKey || !liveReports.has(selectedKey)) selectedKey = [...liveReports.keys()].at(-1) ?? null;
   renderReports();
 }
@@ -331,25 +344,35 @@ function stopGame(): void {
   if (selfId && members.has(selfId)) remember({ ...members.get(selfId)!.member, sample: null });
   renderInstruments(); renderSquad();
 }
+// Invalidate callbacks and remove all room-derived details, including those matched to local calls.
 function disconnect(message = "Disconnected from squad."): void {
+  enrichedLocals = new WeakMap()
   diagnostics.record({ type: "status", squad: "disconnected" }); diagnostics.setRoom(requestedRoom);
   generation++; connectingSquad = false; const old = squad; squad = undefined; selfId = undefined; members.clear(); published = false; roomKills = undefined; combatAdvertised = null; roomReports.clear(); old?.close(); rebuildReports();
   connection("squad", "disconnected", "Disconnected");
   enter.disabled = false; leave.disabled = !requestedRoom;
   visible("#invite", false); visible("#copy-invite", false); visible("#forget", !!savedRoom); text("#squad-status", message); renderPublishing(); renderSquad();
 }
-function joinRequested(): void {
+// Retry a transient loss once per explicit join. A new connection, leave or forgotten room cancels the pending retry.
+function joinRequested(retry = false): void {
   if (!requestedRoom || squad) return;
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   const key = requestedRoom, token = ++generation;
   diagnostics.setRoom(key);
   connectingSquad = true; visible("#forget", false);
   try {
-    squad = connectSquad({ roomKey: key, name: prefs.player, onStatus(status) {
+    squad = connectSquad({ roomKey: key, name: prefs.player, onStatus(status, closeCode) {
       if (token !== generation) return;
       if (status === "connecting") { diagnostics.record({ type: "status", squad: "connecting" }); connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; visible("#forget", false); text("#squad-status", "Connecting to squad…"); }
       else if (status === "joined") { diagnostics.record({ type: "status", squad: "joined" }); connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#reconnect", true); visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
-      else disconnect("Squad disconnected. Select Rejoin squad to retry.");
+      else if (!retry && selfId && closeCode !== undefined && [1006, 1011, 1012, 1013].includes(closeCode)) {
+        disconnect('Squad disconnected. Retrying in one second…')
+        const pending = generation
+
+        setTimeout(() => {
+          if (generation === pending && requestedRoom === key) joinRequested(true)
+        }, 1000)
+      } else disconnect('Squad disconnected. Select Rejoin squad to retry.')
     }, onMessage(message) { if (token === generation) { roomMessage(message); if (message.type === "welcome") { syncPublishing(); syncKills(); } } } });
   } catch { disconnect("Could not connect. Check the player name and invite, then retry."); }
 }
