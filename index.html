@@ -32,14 +32,21 @@
         </div>
       </div>
       <div class="connections" aria-label="Connection status">
-        <div class="connection"><button class="connection-dot" type="button" data-connection="game" aria-describedby="game-tooltip" aria-expanded="false"></button><span class="connection-tooltip" id="game-tooltip" role="tooltip" hidden></span></div>
-        <div class="connection"><button class="connection-dot" type="button" data-connection="squad" aria-describedby="squad-tooltip" aria-expanded="false"></button><span class="connection-tooltip" id="squad-tooltip" role="tooltip" hidden></span></div>
+        <div class="connection"><button class="connection-dot" type="button" data-connection="game" aria-describedby="game-tooltip" aria-expanded="false">Game</button><span class="connection-tooltip" id="game-tooltip" role="tooltip" hidden></span></div>
+        <div class="connection"><button class="connection-dot" type="button" data-connection="squad" aria-describedby="squad-tooltip" aria-expanded="false">Squad</button><span class="connection-tooltip" id="squad-tooltip" role="tooltip" hidden></span></div>
       </div><span id="connection-announcement" class="visually-hidden" role="status" aria-live="polite"></span>
     </aside>
     <main id="main" class="page">
-      <h1 class="visually-hidden">Flight overview</h1>
-      <section class="squad panel" aria-labelledby="squad-title">
-          <div class="section-head"><h2 id="squad-title">Squad</h2><span class="count" id="kill-count" role="status" aria-label="Squad kills unavailable">— KILLS</span></div>
+      <h1>
+        <svg viewBox="0 0 78 28" aria-hidden="true">
+          <path d="M1 4h25l-2 4H5Zm6 6h17l-.1 4H11Zm6 6h11l1.5 4H17ZM77 4H52l2 4h19Zm-6 6H54l.1 4H67Zm-6 6H54l-1.5 4H61Z"/>
+          <circle cx="39" cy="13" r="12" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M39 4.5 41.4 10l6 .6-4.5 4 1.4 6-5.3-3.1-5.3 3.1 1.4-6-4.5-4 6-.6Z"/>
+        </svg>
+        Flight overview
+      </h1>
+      <section class="squad panel" data-panel="squad" aria-labelledby="squad-title">
+          <div class="section-head"><h2 id="squad-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 7 13l5-2 5 2ZM5 12 1 21l4-2 4 2Zm14 0-4 9 4-2 4 2Z"/></svg>Squad</h2><span class="count" id="kill-count" role="status" aria-label="Squad kills unavailable">— KILLS</span></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -59,12 +66,18 @@
             </table>
           </div>
         </section>
-      <section class="sightings panel" aria-labelledby="sightings-title">
+      <section class="sightings panel" data-panel="sightings" aria-labelledby="sightings-title">
           <div class="section-head">
-            <h2 id="sightings-title">Sightings</h2>
+            <h2 id="sightings-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 14 3.5-8h3l1.5 8M22 14l-3.5-8h-3L14 14M10 14h4M9 9h6M6 6l.5-2h2M18 6l-.5-2h-2"/><circle cx="6" cy="16" r="4.5"/><circle cx="18" cy="16" r="4.5"/></svg>Sightings</h2>
             <span class="count" id="report-count">UNAVAILABLE</span>
           </div>
-          <p class="empty-state" id="sighting-empty" role="status">Connecting to game chat…</p>
+          <div class="sighting-status">
+            <svg viewBox="0 0 32 24" aria-hidden="true">
+              <circle cx="16" cy="12" r="2" fill="currentColor"/>
+              <path d="M10.5 6.5a8 8 0 0 0 0 11M21.5 6.5a8 8 0 0 1 0 11M7 3a13 13 0 0 0 0 18M25 3a13 13 0 0 1 0 18"/>
+            </svg>
+            <p id="sighting-empty" role="status">Connecting to game chat…</p>
+          </div>
           <div class="table-wrap">
             <table class="sightings-table">
               <thead>
@@ -93,7 +106,7 @@
             <div id="selected-stats" aria-live="polite"></div>
           </div>
         </section>
-      <section class="map-panel" aria-labelledby="map-title">
+      <section class="map-panel" data-panel="map" aria-labelledby="map-title">
           <h2 id="map-title" class="visually-hidden">Map</h2>
           <div
             class="map live-map"
@@ -113,20 +126,29 @@
               </div>
               <div id="live-contacts" aria-hidden="true"></div>
             </div>
-            <p id="map-status" role="status">Connecting to the local game map…</p>
-          </div>
-          <div class="map-contacts-summary">
-            <div class="live-legend" aria-label="Game map aircraft legend">
-              <span><i class="live-key own-key"></i> Ownship</span>
-              <span><i class="live-key friendly-key"></i> Friendly</span>
-              <span><i class="live-key enemy-key"></i> Enemy</span>
+            <div id="aircraft-prints">
+              <div id="aircraft-print">
+                <img src="/aircraft/p-51d-30.webp" width="1408" height="1408" alt="">
+              </div>
+              <strong id="aircraft-name">P-51D-30 Mustang</strong>
+              <div class="print-controls" role="group" aria-label="Aircraft prints">
+                <button id="previous-aircraft" type="button" aria-label="Previous aircraft">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+                </button>
+                <button id="toggle-rotation" type="button" aria-label="Pause rotation">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+                </button>
+                <button id="next-aircraft" type="button" aria-label="Next aircraft">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+                </button>
+              </div>
+              <p id="map-status" role="status">Connecting to the local game map…</p>
             </div>
-            <p id="contacts-status" role="status">Waiting for the local game map and aircraft feed.</p>
-            <p>Current aircraft returned by the game map; visibility depends on game mode. Not linked to radio reports.</p>
+            <p id="contacts-status" class="visually-hidden" role="status">Waiting for the local game map and aircraft feed.</p>
           </div>
         </section>
-      <section class="instruments panel" aria-labelledby="instrument-title">
-          <div class="section-head"><h2 id="instrument-title">Instruments</h2></div>
+      <section class="instruments panel" data-panel="instruments" aria-labelledby="instrument-title">
+          <div class="section-head"><h2 id="instrument-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19a10 10 0 1 1 16 0ZM12 5v2M5.5 9l1.7 1.5M4.5 15h2M17.5 15h2M13 13l4-5"/><circle cx="12" cy="14" r="1.5"/></svg>Instruments</h2></div>
           <p class="feed-status" id="feed-status" role="status">Connecting to the local game. Allow loopback access if prompted.</p>
           <div class="instrument-readings">
             <div><span>Indicated airspeed</span><p><strong data-value="ias">—</strong> <small data-unit="speed">km/h</small></p><span class="trace" data-trace="ias"></span></div>
@@ -140,6 +162,20 @@
           </div>
         </section>
     </main>
+    <template id="panel-controls">
+      <div class="panel-move">
+        <button type="button" class="panel-grip" aria-expanded="false" aria-keyshortcuts="ArrowUp ArrowDown"
+          aria-describedby="move-help" title="Drag to reorder, or click for move controls"></button>
+        <button type="button" data-step="-1" aria-label="Move up">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 13 6-6 6 6"/></svg>
+        </button>
+        <button type="button" data-step="1" aria-label="Move down">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg>
+        </button>
+      </div>
+    </template>
+    <span id="move-help" class="visually-hidden">Drag, use the up and down arrow keys or select to show move buttons.</span>
+    <span id="order-status" class="visually-hidden" role="status"></span>
     <dialog id="settings-dialog" aria-labelledby="settings-title">
       <form id="settings-form">
         <div class="dialog-head">

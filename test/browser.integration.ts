@@ -27,7 +27,8 @@ test("squad sidebar popover is bounded, dismissible, and saves only its own pref
     expect(await page.locator("#publish-status").textContent()).toBe("Sharing starts when the game and squad are connected.");
     expect(await page.locator("#settings-form [name=squad], #settings-form [name=shareInstruments]").count()).toBe(0);
     expect(await page.locator("#settings-form [name=player], #settings-form [name=playerStats], #settings-form [name=speed]").count()).toBe(3);
-    for (const [width, height] of [[1440, 900], [320, 640], [640, 320]]) {
+
+    for (const [width, height] of [[1440, 900], [1080, 1920], [768, 1024], [320, 640], [640, 320]]) {
       await page.setViewportSize({ width, height });
       await openSquad(page);
       expect(await page.locator(".sidebar").getByRole("region", { name: "Squad" }).count()).toBe(1);
@@ -38,6 +39,13 @@ test("squad sidebar popover is bounded, dismissible, and saves only its own pref
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
       expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(height);
       expect(await page.locator("#squad-popover").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      if (width === 1080 || width === 768) {
+        const rail = await page.locator('.sidebar').boundingBox()
+        const trigger = await page.locator('#open-squad').boundingBox()
+
+        expect(bounds!.y).toBeGreaterThanOrEqual(rail!.height)
+        expect(bounds!.x + bounds!.width).toBeCloseTo(trigger!.x + trigger!.width, 0)
+      }
       if (width === 320) {
         const fit = await page.evaluate(() => {
           const popover = document.querySelector("#squad-popover")!.getBoundingClientRect();
@@ -103,6 +111,119 @@ test("squad sidebar popover is bounded, dismissible, and saves only its own pref
   } finally { await instance.close(); }
 }, 30000);
 
+test('offline aircraft prints rotate, respect pause and yield to the live map', async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium' })
+
+  try {
+    const page = await instance.newPage({ reducedMotion: 'reduce' })
+    const caption = page.locator('#aircraft-name')
+    let live = false
+
+    await page.clock.install()
+    await page.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+
+      if (path === '/map.img') return route.fulfill({ contentType: 'image/png', body: image })
+
+      return route.fulfill({
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        json: live && path === '/map_info.json' ? { map_generation: 1 } : { valid: false },
+      })
+    })
+    await page.goto(origin)
+    await waitText(page, '#aircraft-name', 'P-51D-30 Mustang')
+    await page.clock.fastForward(13_000)
+    expect(await caption.textContent()).toBe('P-51D-30 Mustang')
+    await page.getByRole('button', { name: 'Previous aircraft' }).press('Enter')
+    await waitText(page, '#aircraft-name', 'F4U-1A Corsair')
+    await page.getByRole('button', { name: 'Next aircraft' }).click()
+    await waitText(page, '#aircraft-name', 'P-51D-30 Mustang')
+    await page.getByRole('button', { name: 'Resume rotation' }).click()
+    await page.clock.fastForward(12_000)
+    await waitText(page, '#aircraft-name', 'Spitfire F Mk IX')
+    await page.getByRole('button', { name: 'Pause rotation' }).click()
+    await page.clock.fastForward(13_000)
+    expect(await caption.textContent()).toBe('Spitfire F Mk IX')
+    await page.getByRole('button', { name: 'Resume rotation' }).click()
+    live = true
+    await waitVisible(page, '#live-map', true)
+    expect(await page.locator('#aircraft-prints').isVisible()).toBe(false)
+    expect(await page.locator('#map-status').isVisible()).toBe(false)
+    live = false
+    await waitVisible(page, '#live-map', false)
+    expect(await caption.isVisible()).toBe(true)
+    expect(await caption.textContent()).toBe('Spitfire F Mk IX')
+  } finally {
+    await instance.close()
+  }
+}, 30_000)
+
+test('portrait panel order supports dragging, keyboard and tap without changing the landscape layout', async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium' })
+
+  try {
+    const viewport = { width: 1080, height: 1920 }
+    const page = await instance.newPage({ viewport, hasTouch: true, reducedMotion: 'reduce' })
+    const map = page.getByRole('button', { name: 'Move Map', exact: true })
+    const storageKey = 'wolfpack-v2-portrait-order'
+    const defaults = ['squad', 'instruments', 'map', 'sightings']
+    const mapFirst = ['map', 'squad', 'instruments', 'sightings']
+
+    // A portrait move must update both the visual order and the keyboard reading order.
+    async function checkOrder(expected: string[]) {
+      await page.waitForFunction(ids => {
+        const panels = [...document.querySelectorAll<HTMLElement>('main > [data-panel]')]
+
+        return panels.length === ids.length && panels.every((panel, i) => {
+          const previous = panels[i - 1]?.getBoundingClientRect()
+
+          return panel.dataset.panel === ids[i] && (!previous || previous.bottom <= panel.getBoundingClientRect().top)
+        })
+      }, expected)
+    }
+
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      headers: { 'Access-Control-Allow-Origin': '*' }, json: { valid: false },
+    }))
+    await page.goto(origin)
+    await checkOrder(defaults)
+    const grip = await map.boundingBox()
+    const squad = await page.locator('.squad').boundingBox()
+
+    for (const cancel of [true, false]) {
+      await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(grip!.x, squad!.y + 8, { steps: 6 })
+      expect(await page.locator('.squad.drop-before').count()).toBe(1)
+      if (cancel) await page.keyboard.press('Escape')
+      await page.mouse.up()
+      await checkOrder(cancel ? defaults : mapFirst)
+      expect(await page.locator('.moving, .drop-before, .drop-after').count()).toBe(0)
+    }
+    expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), storageKey)).toEqual(mapFirst)
+    await page.reload()
+    await checkOrder(mapFirst)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    expect(await page.locator('.panel-grip:visible').count()).toBe(0)
+    expect(await page.locator('.squad').evaluate(panel =>
+      panel.getBoundingClientRect().bottom <= document.querySelector('#map')!.getBoundingClientRect().top,
+    )).toBe(true)
+    await page.setViewportSize(viewport)
+    await checkOrder(mapFirst)
+    await map.press('ArrowDown')
+    await checkOrder(['squad', 'map', 'instruments', 'sightings'])
+    expect(await map.evaluate(button => document.activeElement === button)).toBe(true)
+    await map.tap()
+    await page.getByRole('button', { name: 'Move down', exact: true }).tap()
+    await checkOrder(defaults)
+    await page.evaluate(key => localStorage.setItem(key, '["map","map","instruments","sightings"]'), storageKey)
+    await page.reload()
+    await checkOrder(defaults)
+  } finally {
+    await instance.close()
+  }
+}, 30_000)
+
 test("responsive live layout, accessible icon controls and native map aspect", async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   try {
@@ -122,17 +243,48 @@ test("responsive live layout, accessible icon controls and native map aspect", a
     expect(await page.getByRole("button", { name: "Settings", exact: true }).count()).toBe(1);
     expect(await page.getByRole("button", { name: "Reconnect game and squad" }).count()).toBe(0);
     expect(await page.locator(".connection-dot").count()).toBe(2);
-    for (const [width, height] of [[1440, 900], [1024, 768], [901, 768], [800, 600], [768, 1024], [390, 844]]) {
+    expect(await page.getByRole('button', { name: /^Game connection/ }).count()).toBe(1)
+
+    expect(await page.locator('.map-contacts-summary, .live-legend, .live-key').count()).toBe(0)
+    const viewports = [
+      [1440, 900], [1024, 768], [901, 768], [800, 600], [390, 844],
+      [768, 1024], [1080, 1920], [1440, 2560], [1440, 1500],
+    ]
+
+    for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
       const layout = await page.evaluate(() => {
         const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
         return { map: rect("#map").toJSON(), instruments: rect(".instruments").toJSON(), sightings: rect(".sightings").toJSON(), squad: rect(".squad").toJSON(), sidebar: rect(".sidebar").toJSON(), mark: rect(".brand img").toJSON(), ias: getComputedStyle(document.querySelector('[data-value="ias"]')!).fontSize };
       });
-      expect(layout.sidebar.width).toBe(width <= 700 ? 72 : width <= 1100 ? 94 : 120);
+      const vertical = width >= 701 && width / height <= 0.8
+
+      expect(layout.sidebar.width).toBe(vertical ? width : width <= 700 ? 72 : width <= 1100 ? 94 : 120)
       expect(layout.mark.width).toBe(width <= 700 ? 45 : 52.5);
       expect(layout.squad.bottom).toBeLessThanOrEqual(layout.map.top);
       expect(await page.locator(".chat, #chat-list").count()).toBe(0);
-      if (width >= 701 && width > height) {
+      if (vertical) {
+        expect(layout.sidebar.bottom).toBeLessThanOrEqual(layout.squad.top)
+        expect(layout.squad.bottom).toBeLessThanOrEqual(layout.instruments.top)
+        expect(layout.instruments.width).toBeCloseTo(layout.squad.width, 0)
+        expect(layout.instruments.bottom).toBeLessThanOrEqual(layout.map.top)
+        expect(layout.map.left - layout.squad.left).toBeCloseTo(layout.squad.right - layout.map.right, 0)
+        expect(layout.map.width).toBeCloseTo(height / 2, 0)
+        expect(layout.map.bottom).toBeLessThanOrEqual(layout.sightings.top)
+        expect(await page.locator('.instrument-readings > div').evaluateAll(cells =>
+          new Set(cells.map(cell => cell.getBoundingClientRect().left)).size,
+        )).toBe(4)
+
+        for (const kind of ['game', 'squad']) {
+          await page.locator(`[data-connection="${kind}"]`).focus()
+          const tooltip = await page.locator(`#${kind}-tooltip`).boundingBox()
+
+          expect(tooltip!.y).toBeGreaterThanOrEqual(layout.sidebar.bottom)
+          expect(tooltip!.x).toBeGreaterThanOrEqual(0)
+          expect(tooltip!.x + tooltip!.width).toBeLessThanOrEqual(width)
+        }
+        await page.locator('#open-settings').focus()
+      } else if (width >= 701) {
         expect(layout.sightings.left).toBeGreaterThanOrEqual(layout.map.right - 1);
         expect(layout.sightings.left).toBeCloseTo(layout.instruments.left, 0);
         expect(layout.sightings.width).toBeCloseTo(layout.instruments.width, 0);
@@ -217,6 +369,7 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     expect(await pilot.locator(".live-contact").count()).toBe(0);
     holdObjects = false; releaseObjects!();
     await waitText(pilot, "#contacts-status", "1 ownship · 1 friendly · 1 enemy");
+    expect(await pilot.locator('#contacts-status.visually-hidden').count()).toBe(1)
     expect(await pilot.locator(".live-contact").count()).toBe(3);
     expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
     expect(calls.some(call => call.page === viewer && call.path === "/map_obj.json")).toBe(false);
@@ -268,9 +421,11 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     expect(await pilot.locator("#live-map").evaluate(el => el.getBoundingClientRect().width / document.querySelector("#map")!.getBoundingClientRect().width)).toBeCloseTo(4, 2);
     failObjects = true;
     await waitText(pilot, "#contacts-status", "feed unavailable");
+    expect(await pilot.locator('#contacts-status:not(.visually-hidden)').isVisible()).toBe(true)
     expect(await pilot.locator("#live-map").evaluate(el => el.getBoundingClientRect().width / document.querySelector("#map")!.getBoundingClientRect().width)).toBeCloseTo(1, 2);
     failObjects = false; objects = [{ type: "aircraft", icon: "Player", x: 0, y: 1 }];
     await waitText(pilot, "#contacts-status", "1 ownship");
+    expect(await pilot.locator('#contacts-status.visually-hidden').count()).toBe(1)
     const edge = await pilot.evaluate(() => {
       const marker = document.querySelector(".live-contact")!.getBoundingClientRect();
       const map = document.querySelector("#map")!.getBoundingClientRect();
@@ -401,7 +556,7 @@ test("automatic game polling, reconnect and squad publishing remain independent"
   await waitText(pilot, "#feed-status", "Connected to local game instruments");
   expect(await pilot.locator("#feed-status").isVisible()).toBe(false);
   expect(await pilot.locator("#squad-rows tr").count()).toBe(1);
-  expect(await pilot.locator("#squad-rows").textContent()).toContain("(you)");
+  expect(await pilot.locator('#squad-rows td').first().textContent()).toBe('You')
   expect(await pilot.locator("#feed-status").textContent()).toContain("p-51_mk1a_usaaf · recent history");
   expect(await pilot.locator("#instrument-subtitle").count()).toBe(0);
   const unchangedAnnouncements = await pilot.evaluate(() => new Promise<number>(resolve => {

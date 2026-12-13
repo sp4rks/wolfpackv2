@@ -14,9 +14,9 @@ install and no account to create.
    computer. Wolf Pack reads from the game; it doesn’t control it. Look for live
    numbers under **Instruments**.
 3. Want to share with friends? Set your **Player name** in **Settings** and save.
-   Open **Squad** in the sidebar, select **Create squad**, then **Copy invite**.
+   Open **Squad**, select **Create squad**, then **Copy invite**.
    Send the link privately. Friends open it, set and save their player name in
-   **Settings**, then open **Join squad** in the sidebar and select **Join squad**.
+   **Settings**, then open **Join squad** and select **Join squad**.
    Your browser remembers the last squad you joined, so you can reopen **Squad**
    later and select **Join squad** to reconnect. Select **Forget squad** to remove
    that remembered squad. Friends don’t need to run War Thunder or approve game
@@ -29,10 +29,23 @@ connection unexpectedly, Wolf Pack retries once after a second for temporary
 network or server failures. Select **Rejoin squad** if it stays disconnected.
 Rejoining leaves the game feed running and skips any calls missed while offline.
 
+## Arrange your flight board
+
+When the map is unavailable, Wolf Pack shows aircraft prints. Use the controls
+below the print to pause rotation or browse the aircraft. If you prefer reduced
+motion in your system settings, rotation starts paused. The live map replaces
+the print as soon as it loads.
+
+On tall portrait screens wider than 700 pixels, the controls move to the top.
+Drag a panel’s six-dot grip to the gold line, tap the grip to choose **Move up**
+or **Move down**, or focus it and press ↑ or ↓. Press Escape to cancel a drag.
+Your browser remembers this order for portrait mode. Landscape and phone
+layouts keep their usual order.
+
 ## What gets shared?
 
 Your flight instruments are shared by default when you’re connected to both the
-game and a squad. To keep them to yourself, open **Squad** in the sidebar, turn
+game and a squad. To keep them to yourself, open **Squad**, turn
 off **Share flight instruments with squad**, and select **Save squad preferences**.
 
 While joined, supported fresh friendly radio calls automatically share only the

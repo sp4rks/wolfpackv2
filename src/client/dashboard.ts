@@ -1,3 +1,4 @@
+import { setupPortraitOrder } from './portrait-order.ts'
 import { statsLookup, statColour, experienceColour } from "./player-stats.ts";
 import { climbSpeedLookup, iasComparison } from "./climb-speed.ts";
 import { createRoomKey, displayName, isRoomKey, SAMPLE_LIFETIME_MS } from "../shared/protocol.ts";
@@ -82,7 +83,8 @@ function arrow(heading: number | null | undefined): string {
 }
 function connection(kind: "game" | "squad", state: "connected" | "pending" | "disconnected", detail: string): void {
   const button = $<HTMLButtonElement>(`[data-connection="${kind}"]`);
-  const label = `${kind === "game" ? "War Thunder" : "Squad room"} connection · ${detail}`;
+  const label = `${kind === 'game' ? 'Game' : 'Squad room'} connection · ${detail}`
+
   if (button.getAttribute("aria-label") === label) return;
   button.dataset.state = state; button.setAttribute("aria-label", label);
   text(`#${kind}-tooltip`, label); text("#connection-announcement", label);
@@ -144,7 +146,9 @@ function renderKillCount(): void {
 function renderSquad(): void {
   syncReferences();
   const reference = lookup.get(own?.aircraft);
-  const rows = [{ name: `${localSquadName()} (you)`, sample: own }, ...remoteSquad()];
+  const player = localSquadName()
+  const ownLabel = !selfId && player === defaults.player ? player : `${player} (you)`
+  const rows = [{ name: ownLabel, sample: own }, ...remoteSquad()]
   const html = rows.map(({ name, sample: s }) => {
     const comparison = iasComparison(s?.iasKph ?? null, s?.throttlePct ?? null, reference);
     const iasAttrs = comparison ? ` style="color:${comparison.color}" title="${escape(comparison.description)}"` : "";
@@ -166,7 +170,8 @@ function renderReports(): void {
   visible("#sighting-empty", rows.length === 0 || chatStatus !== "live");
   text("#sighting-empty", chatStatus === "disconnected" ? "Game chat disconnected."
     : chatStatus === "connecting" ? "Connecting to game chat…"
-    : chatStatus === "retrying" ? "Game chat unavailable; retrying for new English named target callouts. Previous sightings may be stale."
+    : chatStatus === 'retrying' && !rows.length ? 'Waiting for game chat.'
+    : chatStatus === 'retrying' ? 'Game chat unavailable, retrying. Previous sightings may be stale.'
     : selfId ? "Waiting for local or squad sightings."
     : "Waiting for a new English named target callout after connection.");
   visible("#selected-report", !!selectedKey && liveReports.has(selectedKey));
@@ -283,6 +288,91 @@ function syncPublishing(): void {
   else if (published) { squad?.publish(null); published = false; }
   renderPublishing();
 }
+// Keep the current print in place until the next one is decoded, independently of game polling.
+function setupAircraftPrints() {
+  const panel = $('#aircraft-prints')
+  const frame = $('#aircraft-print')
+  const caption = $('#aircraft-name')
+  const prints = [
+    { name: caption.textContent, src: $<HTMLImageElement>('#aircraft-print img').src },
+    { name: 'Spitfire F Mk IX', src: '/aircraft/spitfire-f-mk-ix.webp' },
+    { name: 'Fw 190 A-5', src: '/aircraft/fw-190-a-5.webp' },
+    { name: 'Bf 109 F-4', src: '/aircraft/bf-109-f-4.webp' },
+    { name: 'F4U-1A Corsair', src: '/aircraft/f4u-1a.webp' },
+  ]
+  const toggle = $('#toggle-rotation')
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+  let paused = reducedMotion.matches
+  let current = 0
+  let requested = 0
+  let timer: number | undefined
+  let pending: HTMLImageElement | undefined
+
+  // Reset the full interval after a manual choice or a return to the offline view.
+  function schedule() {
+    clearTimeout(timer)
+
+    if (!paused && !panel.hidden && !document.hidden) {
+      timer = window.setTimeout(() => show(1), 12_000)
+    }
+  }
+
+  // Rapid navigation can finish out of order. Only the latest request may replace the caption and image.
+  async function show(step: number) {
+    requested = (requested + step + prints.length) % prints.length
+    const print = prints[requested]
+    const image = new Image()
+
+    pending = image
+    image.alt = ''
+    image.src = print.src
+    schedule()
+
+    try {
+      await image.decode()
+    } catch {
+      // Leave the previous print visible if an asset cannot be loaded.
+      return
+    }
+
+    if (pending !== image) return
+    current = requested
+    frame.replaceChildren(image)
+    caption.textContent = print.name
+  }
+
+  // Invalidate in-flight navigation when the tab or print panel leaves view.
+  function syncVisibility() {
+    pending = undefined
+    requested = current
+    schedule()
+  }
+
+  // An explicit resume is available even when reduced motion is the initial preference.
+  function setPaused(value: boolean) {
+    paused = value
+    toggle.setAttribute('aria-label', paused ? 'Resume rotation' : 'Pause rotation')
+    $('#toggle-rotation path').setAttribute('d', paused ? 'M6 4v16l14-8Z' : 'M6 5h4v14H6zm8 0h4v14h-4z')
+    caption.setAttribute('aria-live', paused ? 'polite' : 'off')
+    syncVisibility()
+  }
+
+  $('#previous-aircraft').addEventListener('click', () => show(-1))
+  $('#next-aircraft').addEventListener('click', () => show(1))
+  toggle.addEventListener('click', () => setPaused(!paused))
+  document.addEventListener('visibilitychange', syncVisibility)
+  reducedMotion.addEventListener('change', () => setPaused(reducedMotion.matches))
+  setPaused(paused)
+
+  return (showPrints: boolean) => {
+    if (panel.hidden === !showPrints) return
+    panel.hidden = !showPrints
+    syncVisibility()
+  }
+}
+
+const showAircraftPrints = setupAircraftPrints()
+
 function renderContacts(): void {
   const loaded = !mapImage.hidden;
   const layer = $("#live-contacts");
@@ -295,9 +385,14 @@ function renderContacts(): void {
     marker.style.left = `${(contact.x - crop.x) / crop.size * 100}%`; marker.style.top = `${(contact.y - crop.y) / crop.size * 100}%`;
     layer.append(marker);
   }
+  showAircraftPrints(!loaded)
   visible("#live-map-frame", loaded);
   visible("#map-metadata", loaded);
-  if (contactsStatus === "unavailable" && mapGeneration !== null) text("#contacts-status", "Aircraft feed unavailable; retrying.");
+  $('#contacts-status').classList.toggle('visually-hidden', !loaded || contactsStatus !== 'unavailable')
+
+  if (contactsStatus === 'unavailable' && mapGeneration !== null) {
+    text('#contacts-status', 'Aircraft feed unavailable. Retrying…')
+  }
   else if (!loaded || contactsStatus !== "ready" || !contacts) text("#contacts-status", "Waiting for the local game map and aircraft feed.");
   else {
     const ownCount = contacts.filter(contact => contact.kind === "own").length;
@@ -436,7 +531,12 @@ function startGame(): void {
       clearMap("Game map unavailable: loopback access denied.");
       text("#feed-status", "Loopback access denied. Allow it in browser site settings, then reload the page.");
     }
-    else if (update.status === "unreachable") text("#feed-status", "Cannot reach War Thunder. Check the game and browser loopback access; retrying.");
+    else if (update.status === 'unreachable') {
+      text(
+        '#feed-status',
+        'Start War Thunder and allow local network access in your browser. Wolf Pack is retrying automatically.',
+      )
+    }
     else if (update.status === "waiting") text("#feed-status", "Game connected; aircraft instruments are unavailable.");
     else text("#feed-status", `Connected to local game instruments · ${update.sample?.aircraft ?? "Aircraft"} · recent history`);
     visible("#feed-status", update.status !== "live");
@@ -446,7 +546,11 @@ function startGame(): void {
     if (update.status !== "ready") {
       if (update.status === "invalid" && knownMap !== null) { clearReports(); knownMap = null; }
       if (stopHud) stopKills();
-      clearMap(update.status === "waiting" || update.status === "invalid" ? "Game map unavailable; waiting for a valid map." : "Cannot reach game map metadata. Retrying…"); return;
+      clearMap(update.status === 'waiting' || update.status === 'invalid'
+        ? 'Game map unavailable; waiting for a valid map.'
+        : 'Game map offline. Retrying…')
+
+      return
     }
     if (knownMap !== update.generation || !stopHud) {
       if (knownMap !== null && knownMap !== update.generation) clearReports();
@@ -538,6 +642,7 @@ window.addEventListener("hashchange", () => {
     if (savedRoom && !inviteKey()) text("#squad-status", "Saved squad ready. Select Join squad to reconnect.");
   }
 });
+setupPortraitOrder($('#main'))
 connection("squad", "disconnected", "Disconnected");
 renderPublishing(); renderInstruments(); renderSquad(); renderReports();
 startGame();
