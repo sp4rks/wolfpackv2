@@ -66,8 +66,8 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   align-self: start;
-  width: auto;
-  justify-self: stretch;
+  width: 80%;
+  justify-self: center;
 }
 .section-head {
   display: flex;
@@ -539,7 +539,8 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   .squad tbody td[data-label]::before { content: attr(data-label); font-size: 1rem; font-weight: 500; color: #455e57; }
 }
 @media (min-width: 701px) and (orientation: landscape) {
-  .page { grid-template-columns: minmax(0, 54fr) minmax(0, 46fr); grid-template-areas: "squad squad" "map sightings" "map instruments"; grid-template-rows: auto max-content max-content; }
+  .page { grid-template-columns: minmax(0, 43.2fr) minmax(0, 56.8fr); grid-template-areas: "squad squad" "map sightings" "map instruments"; grid-template-rows: auto max-content max-content; }
+  .map-panel { width: 100%; }
 }
 @media (max-width: 1100px) { body { --sidebar-width: 94px; } .sidebar-action { font-size: 14px; } }
 @media (max-width: 700px) {
