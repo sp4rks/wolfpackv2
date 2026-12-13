@@ -87,8 +87,9 @@ open it in a second browser profile. Set and save a different name in
 **Settings**, open **Join squad** in the sidebar, and select **Join squad**.
 Check that both names appear in the squad. The viewer does not need the game,
 even though its dashboard will try to read it. Leaving the squad does not stop
-game reads. **Reconnect** retries game access and an already-requested squad;
-it does not join a new invite or a squad you left.
+game reads. **Reconnect** appears after you join a squad and retries both game
+and squad access. It stays available if the connection drops and disappears
+when you leave or forget the squad.
 
 To run the browser tests against a dev server you started yourself, run
 `TEST_ORIGIN=http://127.0.0.1:5173 bun run test:browser` in a second terminal.
@@ -134,7 +135,7 @@ The Spotter’s Index layout follows the readability snapshot from
   cross-origin reads. The image does not need CORS. Browser version and policy
   can affect [Local Network Access](https://developer.chrome.com/blog/local-network-access)
   and HTTPS-to-HTTP requests. If denied, allow access in the site settings, then
-  reconnect. Do not forward ports or disable browser protections. The fixtures
+  reload the page. Do not forward ports or disable browser protections. The fixtures
   do not prove real game compatibility: test the actual game and intended HTTPS
   origin before claiming support.
 - Chat stays in browser memory, except for the opt-in sighting diagnostics

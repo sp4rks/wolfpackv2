@@ -23,7 +23,8 @@ install and no account to create.
    access just to watch.
 
 If your instruments don’t show up, check that the game is running and that your
-browser allows local network access for Wolf Pack, then select **Reconnect**.
+browser allows local network access for Wolf Pack. Select **Reconnect** if you’ve
+joined a squad, or reload the page if you haven’t.
 
 ## What gets shared?
 

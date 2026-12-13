@@ -120,7 +120,7 @@ test("responsive live layout, accessible icon controls and native map aspect", a
     expect(await page.locator(".trace").count()).toBe(7);
     expect(await page.locator("#show-own, #mode-toggle, #share, .connection-bar, .sample-marker").count()).toBe(0);
     expect(await page.getByRole("button", { name: "Settings", exact: true }).count()).toBe(1);
-    expect(await page.getByRole("button", { name: "Reconnect game and squad" }).count()).toBe(1);
+    expect(await page.getByRole("button", { name: "Reconnect game and squad" }).count()).toBe(0);
     expect(await page.locator(".connection-dot").count()).toBe(2);
     for (const [width, height] of [[1440, 900], [1024, 768], [901, 768], [800, 600], [768, 1024], [390, 844]]) {
       await page.setViewportSize({ width, height });
@@ -331,6 +331,10 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     expect(largeRootLabel.pageOverflow).toBe(false);
     objects = initialObjects;
     await waitText(pilot, "#contacts-status", "1 ownship · 1 friendly · 1 enemy");
+    await openSquad(pilot);
+    await pilot.locator("#enter").click();
+    await waitText(pilot, "#squad-status", "Connected.");
+    await pilot.keyboard.press("Escape");
     // Cancellation cannot publish a held old response after reconnect.
     holdObjects = true; releaseObjects = undefined;
     held = new Promise<void>(resolve => { notifyHeld = resolve; });
@@ -444,8 +448,7 @@ test("automatic game polling, reconnect and squad publishing remain independent"
   await viewer.goto(invite!);
   expect(await viewer.locator("#squad-status").textContent()).toContain("Not connected");
   expect(await viewer.locator("#open-squad").innerText()).toBe("Join squad");
-  await viewer.locator("#reconnect").click();
-  expect(await viewer.locator("#squad-status").textContent()).toContain("Not connected");
+  expect(await viewer.locator("#reconnect").isHidden()).toBe(true);
   await openSquad(viewer); await viewer.locator("#enter").click();
   await waitText(viewer, "#squad-status", "Connected.");
   await waitText(viewer, "#squad-rows", "321 km/h");
@@ -578,7 +581,7 @@ test("automatic game polling, reconnect and squad publishing remain independent"
   expect(requests.filter(r => r.page === pilot && r.path === "/state").length).toBeGreaterThan(count);
   await waitText(viewer, "#squad-rows", "321 km/h");
   await openSquad(pilot); await pilot.locator("#leave").click();
-  await pilot.locator("#reconnect").click();
+  expect(await pilot.locator("#reconnect").isHidden()).toBe(true);
   await waitText(pilot, "#feed-status", "Connected to local game instruments");
   expect(await pilot.locator("#squad-status").textContent()).toContain("Disconnected");
   await viewer.waitForFunction(() => !document.querySelector("#squad-rows")?.textContent?.includes("321 km/h"));
@@ -736,6 +739,12 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
   buffer.push({ id: 5, msg: "Attack BeforeRefresh(Plane)!", sender: "Scout", enemy: false, mode: "Team" });
   await waitText(pilot, "#sighting-rows", "BeforeRefresh");
+  // Use a fresh squad so reconnect cannot restore the previous room’s reports.
+  await openSquad(pilot);
+  await pilot.locator("#forget").click();
+  await pilot.locator("#enter").click();
+  await waitText(pilot, "#squad-status", "Connected.");
+  await pilot.keyboard.press("Escape");
   stallChat = true;
   while (!chatStalled) await pilot.waitForTimeout(50);
   stallChat = false;
@@ -748,7 +757,7 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   await context.close();
 }, 90000);
 
-test("game retries transient errors and permission denial requires reconnect", async () => {
+test("game retries transient errors and recovers from permission denial on reload", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await browser.newContext();
   await referenceFixtures(context);
@@ -775,19 +784,19 @@ test("game retries transient errors and permission denial requires reconnect", a
   await waitText(page, "#feed-status", "Loopback access denied");
   expect(await page.locator("#map-status").textContent()).toContain("loopback access denied");
   expect(await page.locator("#feed-status").textContent()).toContain("site settings");
-  expect(await page.locator("#feed-status").textContent()).toContain("Reconnect");
+  expect(await page.locator("#feed-status").textContent()).toContain("reload");
+  expect(await page.locator("#reconnect").isHidden()).toBe(true);
   const deniedCount = stateRequests;
   await page.waitForTimeout(2200);
   expect(stateRequests).toBe(deniedCount);
   failing = false;
-  await page.evaluate(() => { (window as any).denied = false; });
-  await page.locator("#reconnect").click();
+  await page.reload();
   await waitText(page, "#feed-status", "Connected to local game instruments");
   expect(await page.locator('[data-value="ias"]').textContent()).toBe("123");
   await context.close();
 }, 30000);
 
-test("reconnect preserves a requested room through joining or failure and ignores old sockets", async () => {
+test("reconnect requires a successful join, survives connection loss and ignores old sockets", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await browser.newContext();
   await referenceFixtures(context);
@@ -816,11 +825,15 @@ test("reconnect preserves a requested room through joining or failure and ignore
   await page.evaluate(() => { location.hash = ""; });
   await waitText(page, "#enter", "Create squad");
   expect(await page.locator("#open-squad").innerText()).toBe("Squad");
-  await page.locator("#reconnect").click();
+  expect(await page.locator("#reconnect").isHidden()).toBe(true);
   expect(await page.evaluate(() => ((window as any).sockets ?? []).length)).toBe(0);
   await openSquad(page); await page.locator("#enter").click();
   expect(await page.locator("#squad-status").textContent()).toContain("Connecting");
-  await page.locator("#reconnect").click();
+  expect(await page.locator("#reconnect").isHidden()).toBe(true);
+  await page.evaluate(() => (window as any).sockets[0].dispatchEvent(new Event("close")));
+  await waitText(page, "#squad-status", "Rejoin squad");
+  expect(await page.locator("#reconnect").isHidden()).toBe(true);
+  await page.locator("#enter").click();
   expect(await page.evaluate(() => (window as any).sockets.length)).toBe(2);
   expect(await page.evaluate(() => (window as any).sockets[0].protocols[1] === (window as any).sockets[1].protocols[1])).toBe(true);
   await page.evaluate(() => {
@@ -831,6 +844,13 @@ test("reconnect preserves a requested room through joining or failure and ignore
   });
   expect(await page.locator("#squad-status").textContent()).toContain("Connecting");
   expect(await page.locator("#squad-rows").textContent()).not.toContain("Stale member");
+  expect(await page.locator("#reconnect").isHidden()).toBe(true);
+  await page.evaluate(() => {
+    const welcome = { type: "welcome", selfId: "me", members: [{ id: "me", name: "Pilot", sample: null }] };
+
+    (window as any).sockets[1].dispatchEvent(new MessageEvent("message", { data: JSON.stringify(welcome) }));
+  });
+  expect(await page.getByRole("button", { name: "Reconnect game and squad" }).isVisible()).toBe(true);
   await page.evaluate(() => (window as any).sockets[1].dispatchEvent(new Event("close")));
   expect(await page.locator("#squad-status").textContent()).toContain("disconnected");
   await page.locator("#reconnect").click();
@@ -842,7 +862,7 @@ test("reconnect preserves a requested room through joining or failure and ignore
   });
   await waitText(page, "#squad-status", "Connected.");
   await openSquad(page); await page.locator("#leave").click();
-  await page.locator("#reconnect").click();
+  expect(await page.locator("#reconnect").isHidden()).toBe(true);
   expect(await page.evaluate(() => (window as any).sockets.length)).toBe(3);
   await openSquad(page); await page.locator("#enter").click();
   expect(await page.evaluate(() => (window as any).sockets[3].protocols[1] === (window as any).sockets[2].protocols[1])).toBe(true);
@@ -887,9 +907,7 @@ test("joined squad is remembered for explicit rejoin and can be forgotten", asyn
     await waitText(returned, "#squad-status", "Saved squad ready. Select Join squad to reconnect.");
     expect(await returned.locator("#enter").textContent()).toBe("Join squad");
     expect(await returned.locator("#invite").isHidden()).toBe(true);
-    await returned.locator("#reconnect").click();
-    expect(await returned.locator("#squad-status").textContent()).toContain("Saved squad ready");
-    expect(await returned.locator("#invite").isHidden()).toBe(true);
+    expect(await returned.locator("#reconnect").isHidden()).toBe(true);
     await openSquad(returned);
     expect(await returned.locator("#forget").isVisible()).toBe(true);
     await returned.locator("#enter").click(); await waitText(returned, "#squad-status", "Connected.");

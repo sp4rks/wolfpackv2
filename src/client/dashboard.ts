@@ -348,8 +348,8 @@ function joinRequested(): void {
     squad = connectSquad({ roomKey: key, name: prefs.player, onStatus(status) {
       if (token !== generation) return;
       if (status === "connecting") { diagnostics.record({ type: "status", squad: "connecting" }); connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; visible("#forget", false); text("#squad-status", "Connecting to squad…"); }
-      else if (status === "joined") { diagnostics.record({ type: "status", squad: "joined" }); connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
-      else disconnect("Squad disconnected. Use Rejoin squad or reconnect to retry.");
+      else if (status === "joined") { diagnostics.record({ type: "status", squad: "joined" }); connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#reconnect", true); visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
+      else disconnect("Squad disconnected. Select Rejoin squad to retry.");
     }, onMessage(message) { if (token === generation) { roomMessage(message); if (message.type === "welcome") { syncPublishing(); syncKills(); } } } });
   } catch { disconnect("Could not connect. Check the player name and invite, then retry."); }
 }
@@ -362,10 +362,10 @@ enter.addEventListener("click", () => {
   enter.textContent = "Rejoin squad";
   joinRequested();
 });
-leave.addEventListener("click", () => { requestedRoom = null; disconnect(); });
+leave.addEventListener("click", () => { requestedRoom = null; visible("#reconnect", false); disconnect(); });
 forget.addEventListener("click", () => {
   const forgotten = savedRoom;
-  clearSavedRoom(); requestedRoom = null; diagnostics.setRoom(null); leave.disabled = true;
+  clearSavedRoom(); requestedRoom = null; visible("#reconnect", false); diagnostics.setRoom(null); leave.disabled = true;
   if (forgotten && inviteKey() === forgotten) { const url = new URL(location.href); url.hash = ""; history.replaceState(null, "", `${url.pathname}${url.search}`); }
   roomKey = inviteKey() ?? savedRoom;
   updateInviteAction();
@@ -411,7 +411,7 @@ function startGame(): void {
     if (update.status === "denied") {
       stopGame();
       clearMap("Game map unavailable: loopback access denied.");
-      text("#feed-status", "Loopback access denied. Allow it in browser site settings, then use Reconnect game and squad.");
+      text("#feed-status", "Loopback access denied. Allow it in browser site settings, then reload the page.");
     }
     else if (update.status === "unreachable") text("#feed-status", "Cannot reach War Thunder. Check the game and browser loopback access; retrying.");
     else if (update.status === "waiting") text("#feed-status", "Game connected; aircraft instruments are unavailable.");
