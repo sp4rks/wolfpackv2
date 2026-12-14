@@ -801,20 +801,24 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   .page {
     grid-template-columns: minmax(0, 43.2fr) minmax(0, 56.8fr);
     grid-template-areas: "title title" "squad squad" "map sightings" "map instruments";
-    grid-template-rows: auto auto max-content 1fr;
+    grid-template-rows: auto auto 1fr max-content;
   }
-  /* Balance the empty dashboard against the print. Live panels size to their readings. */
-  .page:has(#map-status:not([hidden])) {
-    grid-template-rows: auto auto max-content max-content;
+  /* Short maps keep their aspect ratio when the readings need more room. */
+  .map-panel { width: 100%; align-self: end; }
+  .sightings { align-self: stretch; }
+  .sightings:has(#sighting-rows:not(:empty)) .table-wrap {
+    /* Let the map size the row, with room for at least one sighting on short maps. */
+    contain: size;
+    min-height: 8rem;
+    flex: 1;
+    overflow-y: auto;
+    animation: fade-sightings auto steps(1, end) both;
+    animation-timeline: scroll(self);
   }
-  .page:has(#map-status:not([hidden])) :is(.sightings, .instruments) {
-    align-self: stretch;
-    display: flex;
-    flex-direction: column;
-  }
-  .instrument-readings { flex: 1; }
-  .selected-report { flex: 1; }
-  .map-panel { width: 100%; }
+}
+@keyframes fade-sightings {
+  from { mask-image: linear-gradient(black calc(100% - 2rem), transparent); }
+  to { mask-image: none; }
 }
 @media (max-width: 1100px) { body { --sidebar-width: 94px; } }
 .panel-move { display: none; }
