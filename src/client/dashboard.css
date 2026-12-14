@@ -206,7 +206,7 @@ th {
 }
 td,
 th {
-  padding: 9px 12px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
@@ -240,15 +240,34 @@ tbody tr:last-child td {
   padding: 0;
   text-align: left;
   min-height: 28px;
+  max-width: 100%;
+}
+.sightings-table button span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   text-decoration: underline;
   text-decoration-color: #bb9e89;
   text-underline-offset: 3px;
 }
+/* The timeline is active only when the name has horizontal overflow. */
+@supports (animation-timeline: scroll(self inline)) {
+  .sightings-table button span {
+    text-overflow: clip;
+    animation: fade-name auto linear;
+    animation-timeline: scroll(self inline);
+  }
+  @keyframes fade-name {
+    from, to { mask-image: linear-gradient(to right, black calc(100% - 1.5em), transparent); }
+  }
+}
 .sightings-table td {
-  padding-top: 3px;
-  padding-bottom: 3px;
+  padding-block: 1px;
 }
 .sightings-table { table-layout: fixed; }
+.sightings-table th:first-child { width: 36%; }
+.sightings-table th:last-child { width: 8rem; }
 .sightings-table th { white-space: normal; overflow-wrap: anywhere; }
 .squad table td {
   font-weight: 600;
@@ -438,8 +457,8 @@ dialog form {
 .awards p {
   margin: 8px 0 0;
 }
-.sightings-table button {
-  min-height: 44px;
+@media (any-pointer: coarse) {
+  .sightings-table button { min-height: 44px; }
 }
 
 .map-scale svg {
@@ -477,8 +496,8 @@ dialog form {
 @container (max-width: 32rem) {
   .sightings-table, .sightings-table tbody { display: block; }
   .sightings-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .sightings-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px 18px; border-bottom: 1px solid #d5d9cb; }
-  .sightings-table tbody td { display: flex; flex-direction: column; gap: 3px; white-space: normal; padding: 6px 0; border: 0; }
+  .sightings-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 4px 18px; border-bottom: 1px solid #d5d9cb; }
+  .sightings-table tbody td { display: flex; flex-direction: column; gap: 1px; white-space: normal; padding: 3px 0; border: 0; }
   .sightings-table tbody td:first-child { grid-column: 1 / -1; padding: 0; }
   .sightings-table tbody td[data-label]::before { content: attr(data-label); font-size: 1rem; font-weight: 500; color: #455e57; }
 }
@@ -516,7 +535,6 @@ dialog form {
 
 .selected-text, .sightings-table td { overflow-wrap: anywhere; min-width: 0; }
 .selected-text p, .sightings-table td { white-space: normal; }
-.sightings-table button { overflow-wrap: anywhere; }
 .dialog-body label.sharing-preference { display: grid; grid-template-columns: 20px 1fr; align-items: center; }
 .dialog-body .sharing-preference input { width: 18px; min-height: 18px; height: 18px; padding: 0; }
 .dialog-body .sharing-preference small { grid-column: 2; }
@@ -765,7 +783,7 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
 .instrument-readings > div {
   min-width: 0;
   overflow-wrap: anywhere;
-  padding: 12px clamp(8px, 2cqi, 18px) 9px;
+  padding: 5px clamp(8px, 2cqi, 18px) 4px;
   background: var(--cream);
 }
 .instrument-readings > div > span:first-child {
@@ -774,27 +792,30 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   text-transform: uppercase;
   letter-spacing: .055em;
 }
-.instrument-readings p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; margin: 3px 0 0; }
-.instrument-readings strong { font: 700 2.5rem/1.1 var(--display); letter-spacing: .015em; font-variant-numeric: tabular-nums; }
+.instrument-readings p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; margin: 0; }
+.instrument-readings strong { font: 700 2.5rem/1 var(--display); letter-spacing: .015em; font-variant-numeric: tabular-nums; }
 .instrument-readings small { font-size: 1rem; color: var(--muted); }
 .instrument-readings p.instrument-bearing { align-items: center; column-gap: 3px; }
-.instrument-readings .trace { width: 100%; height: 16px; }
+.instrument-readings .trace { width: 100%; height: 12px; margin-top: 1px; }
 .bearing-icon { display: inline-block; width: 18px; height: 18px; flex: none; vertical-align: middle; fill: currentColor; }
 #own-bearing-arrow .bearing-icon { width: 26px; height: 26px; }
 .bearing-value { display: inline-flex; align-items: center; gap: 4px; }
-.squad table, .sightings table { font-size: 1.125rem; }
 @container (max-width: 680px) {
   .instrument-readings > div { padding-inline: 10px; }
   .instrument-readings > div > span:first-child { letter-spacing: .025em; }
 }
-@container (max-width: 600px) { .instrument-readings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 34rem) { .instrument-readings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 70rem) {
   .squad table, .squad tbody { display: block; }
   .squad thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .squad tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px 18px; border-bottom: 1px solid #d5d9cb; }
-  .squad tbody td { display: flex; flex-direction: column; gap: 3px; white-space: normal; padding: 6px 0; border: 0; }
+  .squad tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 4px 18px; border-bottom: 1px solid #d5d9cb; }
+  .squad tbody td { display: flex; flex-direction: column; gap: 1px; white-space: normal; padding: 3px 0; border: 0; }
   .squad tbody td:first-child { grid-column: 1 / -1; padding: 0; }
   .squad tbody td[data-label]::before { content: attr(data-label); font-size: 1rem; font-weight: 500; color: #455e57; }
+}
+@container (min-width: 40rem) and (max-width: 70rem) {
+  .squad tbody tr { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 12px; }
+  .squad tbody td[colspan="2"] { grid-column: span 2; }
 }
 /* Keep the chart and readings side by side on near-square desktop windows. */
 @media (min-width: 701px) and (aspect-ratio > 4/5) {
@@ -802,6 +823,18 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
     grid-template-columns: minmax(0, 43.2fr) minmax(0, 56.8fr);
     grid-template-areas: "title title" "squad squad" "map sightings" "map instruments";
     grid-template-rows: auto auto max-content 1fr;
+  }
+  .section-head { padding-block: 5px; }
+  /* Let large rosters and reports scroll independently, leaving room for the readings. */
+  @media (min-width: 980px) {
+    .squad .table-wrap { max-height: max(9rem, 50dvh - 15rem); overflow: auto; }
+    .squad th { position: sticky; top: 0; }
+    .sightings { max-height: max(12rem, 50dvh - 12.5rem); overflow: auto; }
+    .sightings .section-head { position: sticky; top: 0; background: var(--cream); }
+    .sightings .selected-report { flex: none; }
+    @media (min-width: 1220px) {
+      .sightings { max-height: max(12rem, 50dvh - 7.5rem); }
+    }
   }
   /* Balance the empty dashboard against the print. Live panels size to their readings. */
   .page:has(#map-status:not([hidden])) {
@@ -921,10 +954,6 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   }
   .drop-before::before { top: -10px; }
   .drop-after::after { bottom: -10px; }
-  @container (min-width: 40rem) and (max-width: 70rem) {
-    .squad tbody tr { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 12px; }
-    .squad tbody td[colspan="2"] { grid-column: span 2; }
-  }
   @media (max-width: 900px) {
     .brand span { display: flex; }
     .sidebar-action { padding-inline: 8px; }
@@ -940,7 +969,7 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   h1 svg { width: 48px; }
   #squad-popover .dialog-head { padding: 16px 14px 8px; }
   .squad-popover-body { padding: 8px 14px 14px; }
-  .page { padding: 12px 8px 24px; } .instrument-readings > div { padding: 10px; } .instrument-readings strong { font-size: 2rem; }
+  .page { padding: 12px 8px 24px; } .instrument-readings strong { font-size: 2rem; }
 }
 @media (max-height: 430px) { .sidebar { position: relative; height: auto; min-height: 100vh; } .connections { margin-top: 24px; } }
 #selected-stats { margin-top: 10px; }
