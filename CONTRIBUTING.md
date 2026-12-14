@@ -35,6 +35,23 @@ bun run verify:dashboard --test-name-pattern 'responsive live layout'
 The filter is a test-name regex. An empty filter or one that matches nothing
 fails. Run the full dashboard suite before integrating dashboard changes.
 
+### Quick WebUI smoke pilot
+
+Against a running loopback dashboard preview, run:
+
+```sh
+UI_CHECKS_URL=http://127.0.0.1:5173 bun run ui-checks
+```
+
+The command requires Chromium, `uv` with the shared runner's dependencies
+already cached, and a workflow checkout containing the runner. Set
+`WORKFLOW_ROOT` if that checkout isn't at `~/projects/workflow`. The pilot
+uses fresh browser state and replaces local game responses with an offline
+fixture. The 1080 × 1920 viewport covers the portrait panel layout, which is
+not enabled at phone width. It reports global and project checks separately.
+It does not replace
+`verify:dashboard` before merging dashboard changes.
+
 ### Run checks for the area you changed
 
 | Change | Local check |

@@ -14,7 +14,8 @@
     "test:reference": "bun test ./test/reference.integration.ts",
     "test:browser": "bun test ./test/browser.integration.ts",
     "test:dashboard-runner": "bun test ./test/verify-dashboard.test.ts",
-    "verify:dashboard": "node ./test/verify-dashboard.mjs"
+    "verify:dashboard": "node ./test/verify-dashboard.mjs",
+    "ui-checks": "uv run --offline --script \"${WORKFLOW_ROOT:-$HOME/projects/workflow}/.agents/tools/ui_checks.py\" --url \"$UI_CHECKS_URL\" --project scripts/ui_checks.py --viewport 390x844 --viewport 1440x900 --viewport 1080x1920"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-rc.0",
