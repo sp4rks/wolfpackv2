@@ -166,7 +166,7 @@ function renderSquad(): void {
 function renderReports(): void {
   const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.target : undefined;
   const rows = [...liveReports.values()].reverse().sort((a, b) => b.receivedAt - a.receivedAt);
-  $("#sighting-rows").innerHTML = rows.map(r => `<tr data-target="${escape(r.key)}"><td><button type="button" data-target="${escape(r.key)}">${escape(r.player)}</button></td><td data-label="Aircraft">${escape(r.aircraft)}</td><td data-label="Location / alt.">${escape(r.grid ?? "Unknown")} · ${r.altitudeM === null ? "Unknown" : `${altitude(r.altitudeM, prefs)} ${prefs.altitude}`}</td><td data-label="Age" data-age="${r.receivedAt}"></td></tr>`).join("");
+  $("#sighting-rows").innerHTML = rows.map(r => `<tr data-target="${escape(r.key)}"><td><button type="button" data-target="${escape(r.key)}"><span>${escape(r.player)}</span></button></td><td data-label="Aircraft">${escape(r.aircraft)}</td><td data-label="Location / alt.">${escape(r.grid ?? "Unknown")} · ${r.altitudeM === null ? "Unknown" : `${altitude(r.altitudeM, prefs)} ${prefs.altitude}`}</td><td data-label="Age" data-age="${r.receivedAt}"></td></tr>`).join("");
   visible("#sighting-empty", rows.length === 0 || chatStatus !== "live");
   text("#sighting-empty", chatStatus === "disconnected" ? "Game chat disconnected."
     : chatStatus === "connecting" ? "Connecting to game chat…"
