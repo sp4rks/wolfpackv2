@@ -1,3 +1,4 @@
+import { recognizeMap } from './map-recognition.ts'
 import { setupPortraitOrder } from './portrait-order.ts'
 import { statsLookup, statColour, experienceColour } from "./player-stats.ts";
 import { climbSpeedLookup, iasComparison } from "./climb-speed.ts";
@@ -58,6 +59,8 @@ let selectedKey: string | null = null;
 let knownMap: number | null = null;
 let mapAt = 0;
 let mapGeneration: number | null = null;
+let suppliedMapName: string | null = null
+let recognizedMapName: string | null = null
 let contacts: Contact[] | null = null;
 let contactsAt = 0;
 let contactsStatus: "waiting" | "unavailable" | "ready" = "waiting";
@@ -408,18 +411,27 @@ function clearContacts(status: "waiting" | "unavailable" = "waiting"): void {
 }
 function clearMap(message: string): void {
   mapAt = 0; mapGeneration = null;
+  suppliedMapName = recognizedMapName = null
   text("#map-name", ""); text("#map-area", "");
   mapImage.hidden = true; mapImage.removeAttribute("src");
   clearContacts();
   text("#map-status", message); visible("#map-status", true);
 }
 mapImage.addEventListener("load", () => {
-  if (!stopMap || mapGeneration === null) return;
+  if (!stopMap || mapGeneration === null || !mapImage.complete || !mapImage.naturalWidth) return
+  recognizedMapName = mapImage.crossOrigin === 'anonymous' ? recognizeMap(mapImage) : null
+  text('#map-name', suppliedMapName ?? recognizedMapName ?? '')
   mapImage.hidden = false; visible("#map-status", false);
   renderContacts();
 });
 mapImage.addEventListener("error", () => {
-  if (!stopMap) return;
+  if (!stopMap || mapGeneration === null || !mapImage.hasAttribute('src')) return
+  // A game server may allow embedding the image but omit permission to read its pixels.
+  if (mapImage.crossOrigin === 'anonymous') {
+    mapImage.removeAttribute('crossorigin')
+
+    return
+  }
   mapImage.hidden = true; mapImage.removeAttribute("src");
   text("#map-name", ""); text("#map-area", "");
   clearContacts();
@@ -559,12 +571,17 @@ function startGame(): void {
     }
     mapAt = performance.now();
     const { name, areaKm2 } = update.metadata;
-    text("#map-name", name ?? "Name unavailable");
+
+    suppliedMapName = name
+    if (mapGeneration !== update.generation) recognizedMapName = null
+    text('#map-name', name ?? recognizedMapName ?? '')
     text("#map-area", areaKm2 === null ? "Area unavailable" : `${new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4, notation: areaKm2 >= 1e9 || areaKm2 < .001 ? "scientific" : "standard" }).format(areaKm2)} km²`);
     if (mapGeneration !== update.generation || !mapImage.hasAttribute("src")) {
       mapGeneration = update.generation; mapImage.hidden = true;
       clearContacts();
       text("#map-status", "Loading local game map…"); visible("#map-status", true);
+      mapImage.removeAttribute('src')
+      mapImage.crossOrigin = 'anonymous'
       mapImage.src = `${GAME_ORIGIN}/map.img?gen=${update.generation}`;
     }
   }, update => {

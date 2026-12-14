@@ -318,6 +318,61 @@ test("responsive live layout, accessible icon controls and native map aspect", a
   } finally { await instance.close(); }
 }, 30000);
 
+test('map recognition is local, generation-bound and optional when pixel access fails', async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium' })
+
+  try {
+    const page = await instance.newPage()
+    const cells = [8, 5, 3, 7, 31, 31, 15, 143].flatMap((row, y) =>
+      Array.from({ length: 8 }, (_, x) => row & (128 >> x) ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : '')
+    )
+    const body = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 8 8">
+      <rect width="8" height="8"/><g fill="white">${cells.join('')}</g></svg>`
+    const images: string[] = []
+    let generation = 1
+    let name: string | undefined
+
+    await referenceFixtures(page.context())
+    await page.route('http://127.0.0.1:8111/**', async route => {
+      const url = new URL(route.request().url())
+
+      if (url.pathname === '/map.img') {
+        images.push(url.search)
+        await route.fulfill({
+          body,
+          contentType: 'image/svg+xml',
+          headers: { 'Access-Control-Allow-Origin': generation === 1 ? '*' : 'https://other.invalid' },
+        })
+
+        return
+      }
+
+      const json = url.pathname === '/map_info.json'
+        ? { map_generation: generation, map_name: name, map_min: [0, 0], map_max: [2000, 3000] }
+        : { valid: false }
+
+      await route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await page.goto(origin)
+    await waitText(page, '#map-metadata', 'Ruhr · 6 km²')
+    name = 'Game name'
+    await waitText(page, '#map-name', 'Game name')
+    name = undefined
+    await waitText(page, '#map-name', 'Ruhr')
+    expect(images).toEqual(['?gen=1'])
+    generation = 2
+    await page.waitForFunction(() => {
+      const map = document.querySelector<HTMLImageElement>('#live-map')!
+
+      return map.src.endsWith('?gen=2') && !map.hidden && map.complete && map.naturalWidth > 0
+    })
+    expect(await page.locator('#map-metadata').innerText()).toBe('6 km²')
+    expect(images).toEqual(['?gen=1', '?gen=2', '?gen=2'])
+  } finally {
+    await instance.close()
+  }
+}, 30000)
+
 test("local map aircraft contacts are anonymous, current, generation-bound and independent of radio reports", async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await instance.newContext();
@@ -453,14 +508,16 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
     holdObjects = false; releaseObjects!();
     await pilot.waitForFunction(() => (document.querySelector("#live-map") as HTMLImageElement).src.endsWith("?gen=2"));
     await waitVisible(pilot, "#map-metadata", true);
-    expect(await pilot.locator("#map-metadata").textContent()).toBe("Name unavailable · Area unavailable");
+    expect(await pilot.locator('#map-metadata').innerText()).toBe('Area unavailable')
     expect(await pilot.locator(".live-contact").count()).toBe(0);
     expect(await pilot.locator("#sighting-rows tr").count()).toBe(0);
     await waitText(pilot, "#contacts-status", "No recognized aircraft");
     secondMetadata = { map_name: "Second map" };
     await waitText(pilot, "#map-metadata", "Second map · Area unavailable");
     secondMetadata = { map_min: [0, 0], map_max: [2000, 3000] };
-    await waitText(pilot, "#map-metadata", "Name unavailable · 6 km²");
+    await waitText(pilot, '#map-area', '6 km²')
+    expect(await pilot.locator('#map-metadata').innerText()).toBe('6 km²')
+    expect(await pilot.locator('#map-name').isVisible()).toBe(false)
     secondMetadata = { map_name: "Fixture Basin with a very long battlefield name", map_min: [0, 0], map_max: [60000, 40000] };
     await waitText(pilot, "#map-metadata", "Fixture Basin with a very long battlefield name · 2,400 km²");
     await pilot.setViewportSize({ width: 320, height: 640 });
@@ -541,7 +598,12 @@ test("automatic game polling, reconnect and squad publishing remain independent"
     }
     if (path === "/map.img") {
       if (imageError) await route.fulfill({ status: 503, body: "unavailable" });
-      else await route.fulfill({ status: 200, contentType: "image/png", body: image }); // deliberately no CORS header
+      // Playwright may supply a matching origin if omitted. Explicitly deny pixel access.
+      else await route.fulfill({
+        contentType: 'image/png',
+        body: image,
+        headers: { 'Access-Control-Allow-Origin': 'https://other.invalid' },
+      })
       return;
     }
     const body = path === "/map_info.json" ? generation === null ? { valid: false } : { map_generation: String(generation) }

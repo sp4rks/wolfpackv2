@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+
+import { matchMap } from '../src/client/map-recognition.ts'
 import { normalizeTelemetry, readTelemetry } from "../src/client/telemetry.ts";
 import { createRoomKey, isRoomKey, parseClientMessage, roomSighting } from "../src/shared/protocol.ts";
 import { connectSquad, inviteKey, inviteUrl } from "../src/client/squad.ts";
@@ -175,6 +177,29 @@ describe("dashboard readings and settings", () => {
     expect("headingDeg" in history).toBe(false);
   });
 });
+
+test('map fingerprints reject low contrast, unknown and ambiguous samples and group variants', () => {
+  // Expand a row-major fingerprint to an opaque grayscale image.
+  const sample = (bits: bigint, light = 255) => {
+    const rgba = new Uint8ClampedArray(256)
+
+    for (let i = 0; i < 64; i++) {
+      const value = bits & (1n << BigInt(63 - i)) ? light : 0
+
+      rgba.set([value, value, value, 255], i * 4)
+    }
+
+    return rgba
+  }
+
+  expect(matchMap(sample(0x080503071f1f0f8fn))).toBe('Ruhr')
+  expect(matchMap(sample(0x080502071f1f0f8fn))).toBe('Ruhr')
+  expect(matchMap(sample(0xf8f8f8f0f8f8fcfcn))).toBe('Sinai')
+  expect(matchMap(sample(0xfcf8f0e0f8f8fcfcn))).toBeNull() // Halfway between Sinai and Sicily.
+  expect(matchMap(sample(0x080503071f1f0f8fn, 1))).toBeNull()
+  expect(matchMap(sample(0n))).toBeNull()
+  expect(matchMap(sample(0xaaaaaaaaaaaaaaaan))).toBeNull()
+})
 
 describe("game map metadata", () => {
   test("uses only explicit name and valid full map bounds in metres", () => {
