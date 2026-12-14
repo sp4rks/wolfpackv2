@@ -4,10 +4,17 @@ import {
 } from "../shared/protocol.ts";
 import type { Member, ServerMessage } from "../shared/protocol.ts";
 
-const MAX_CONNECTIONS = 16;
+const MAX_MEMBERS = 16
 const MIN_UPDATE_MS = 750;
 type Bucket = { tokens: number; at: number };
-type Connection = { member: Member; sampledAt: number; kills?: number | null; sightings?: Bucket; killRate?: Bucket } | null;
+type Connection = {
+  member: Member
+  reconnectToken?: string
+  sampledAt: number
+  kills?: number | null
+  sightings?: Bucket
+  killRate?: Bucket
+} | null
 
 function take(bucket: Bucket | undefined, now: number, capacity: number, perSecond: number): Bucket | null {
   const tokens = Math.min(capacity, (bucket?.tokens ?? capacity) + (bucket ? Math.max(0, now - bucket.at) * perSecond / 1000 : 0));
@@ -16,7 +23,8 @@ function take(bucket: Bucket | undefined, now: number, capacity: number, perSeco
 
 export class SquadRoom extends DurableObject<Env> {
   override fetch(): Response {
-    if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS) {
+    // Reserve one handshake for a returning member even when every slot is occupied.
+    if (this.ctx.getWebSockets().length >= MAX_MEMBERS + 1) {
       return new Response("Squad room is full", { status: 503 });
     }
     const { 0: client, 1: server } = new WebSocketPair();
@@ -29,22 +37,36 @@ export class SquadRoom extends DurableObject<Env> {
   }
 
   override webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
+    if (socket.readyState !== WebSocket.OPEN) return
     const message = typeof raw === "string" ? parseClientMessage(raw) : null;
     if (!message) return socket.close(1008, "Invalid message");
 
     const connection = this.connection(socket);
     if (message.type === "join") {
       if (connection) return socket.close(1008, "Already joined");
-      const member = { id: crypto.randomUUID(), name: message.name, sample: null };
-      const members = this.ctx.getWebSockets().flatMap(peer => {
-        const state = this.connection(peer);
-        if (!state || peer.readyState !== WebSocket.OPEN) return [];
-        return [{
+      const { reconnectToken } = message
+      const member = { id: crypto.randomUUID(), name: message.name, sample: null }
+      const members: Member[] = []
+
+      for (const peer of this.ctx.getWebSockets()) {
+        const state = this.connection(peer)
+
+        if (!state) continue
+        if (reconnectToken && state.reconnectToken === reconnectToken) {
+          // Clear the old attachment before closing so its eventual close event is harmless.
+          this.remove(peer)
+          peer.close(1000, 'Rejoined squad')
+          continue
+        }
+        if (peer.readyState !== WebSocket.OPEN) continue
+        members.push({
           ...state.member,
           sample: Date.now() - state.sampledAt < SAMPLE_LIFETIME_MS ? state.member.sample : null,
-        }];
-      });
-      socket.serializeAttachment({ member, sampledAt: 0 });
+        })
+      }
+
+      if (members.length >= MAX_MEMBERS) return socket.close(1008, 'Squad room is full')
+      socket.serializeAttachment({ member, sampledAt: 0, reconnectToken })
       this.send(socket, { type: "welcome", selfId: member.id, members: [...members, member], kills: this.totalKills() });
       this.broadcast({ type: "member", member }, socket);
       return;

@@ -1,5 +1,5 @@
-import { displayName, isRoomKey, roomSighting, SOCKET_PATH, SOCKET_PROTOCOL } from "../shared/protocol.ts";
-import type { ClientMessage, RoomSighting, ServerMessage, Telemetry } from "../shared/protocol.ts";
+import type { ClientMessage, RoomSighting, ServerMessage, Telemetry } from '../shared/protocol.ts'
+import { createRoomKey, displayName, isRoomKey, roomSighting, SOCKET_PATH, SOCKET_PROTOCOL } from '../shared/protocol.ts'
 
 export type SquadStatus = "connecting" | "joined" | "disconnected";
 
@@ -15,6 +15,9 @@ export function inviteUrl(roomKey: string, origin = location.origin): URL {
   return url;
 }
 
+// Keep a private identity across retries and manual rejoins in this tab only.
+let session: { roomKey: string; reconnectToken: string } | undefined
+
 export function connectSquad(options: {
   roomKey: string;
   name: string;
@@ -27,6 +30,10 @@ export function connectSquad(options: {
   const name = displayName(options.name);
   if (!name || !isRoomKey(options.roomKey)) throw new Error("Invalid squad invite or name");
 
+  if (session?.roomKey !== options.roomKey) {
+    session = { roomKey: options.roomKey, reconnectToken: createRoomKey() }
+  }
+  const { reconnectToken } = session
   const url = new URL(SOCKET_PATH, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(url, [SOCKET_PROTOCOL, `room.${options.roomKey}`]);
@@ -43,7 +50,7 @@ export function connectSquad(options: {
     return true;
   }
 
-  socket.addEventListener("open", () => send({ type: "join", name }));
+  socket.addEventListener('open', () => send({ type: 'join', name, reconnectToken }))
   socket.addEventListener("message", (event: MessageEvent<string>) => {
     const message = JSON.parse(event.data) as ServerMessage;
     if (message.type === "welcome") {

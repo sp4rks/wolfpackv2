@@ -964,7 +964,12 @@ async function installFakeSquad(page: Page) {
         super();
         if (String(url).includes("/api/squad")) ((window as any).sockets ??= []).push(this);
       }
-      send() {}
+      // Capture the join frame so reconnects can be compared without exposing secrets to peers.
+      send(raw: string) {
+        const message = JSON.parse(raw)
+
+        if (message.type === 'join') (this as any).join = message
+      }
       close() { this.readyState = 3; }
     }
     (window as any).WebSocket = FakeSocket;
@@ -1108,14 +1113,27 @@ test("reconnect requires a successful join, survives connection loss and ignores
     socket.dispatchEvent(new CloseEvent('close', { code }))
   }, code)
 
+  // Dispatch open explicitly because the fake sockets do not connect on their own.
+  const joinToken = () => page.evaluate(() => {
+    const socket = (window as any).sockets.at(-1)
+
+    socket.dispatchEvent(new Event('open'))
+
+    return socket.join.reconnectToken
+  })
+  const originalToken = await joinToken()
+
+  expect(originalToken).toMatch(/^[a-f0-9]{32}$/)
   await loseConnection(1006)
   await waitText(page, '#squad-status', 'Retrying')
   await page.waitForFunction(() => (window as any).sockets.length === 5)
   expect(await page.evaluate(() =>
     (window as any).sockets[4].protocols[1] === (window as any).sockets[3].protocols[1])).toBe(true)
+  expect(await joinToken()).toBe(originalToken)
   await loseConnection(1011)
   await waitText(page, '#squad-status', 'Rejoin squad')
   await page.locator('#enter').click()
+  expect(await joinToken()).toBe(originalToken)
   await loseConnection(1008)
   await waitText(page, '#squad-status', 'Rejoin squad')
   await page.locator('#enter').click()

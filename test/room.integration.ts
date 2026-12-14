@@ -92,6 +92,72 @@ test("two viewers relay, clear, disconnect and remain isolated", async () => {
   expect(await b.next()).toEqual({ type: "left", id: first.selfId });
 });
 
+test('rejoining replaces a stale socket without removing a same-name squadmate', async () => {
+  const key = createRoomKey()
+  const reconnectToken = createRoomKey()
+  const join = { type: 'join', name: 'Pilot', reconnectToken }
+  const stale = connect(key)
+  const peer = connect(key)
+
+  await Promise.all([stale.opened, peer.opened])
+  stale.send(join)
+  const first = await stale.next()
+
+  peer.send({ ...join, reconnectToken: createRoomKey() })
+  const welcome = await peer.next()
+
+  expect(welcome.members).toHaveLength(2)
+  expect(JSON.stringify(welcome)).not.toContain(reconnectToken)
+  await stale.next()
+  stale.send({ type: 'kills', kills: 3 })
+  expect((await peer.next()).kills).toBe(3)
+
+  const replacement = connect(key)
+  const closed = new Promise<number>(resolve =>
+    stale.socket.addEventListener('close', event => resolve(event.code), { once: true }))
+
+  await replacement.opened
+  replacement.send(join)
+  const current = await replacement.next()
+
+  expect(current.members).toHaveLength(2)
+  expect(current.members.map((member: { id: string }) => member.id)).toEqual([welcome.selfId, current.selfId])
+  expect(current.kills).toBeNull()
+  expect(await closed).toBe(1000)
+  expect(await peer.next()).toEqual({ type: 'left', id: first.selfId })
+  expect(await peer.next()).toEqual({ type: 'kills', kills: null })
+  expect(await peer.next()).toEqual({ type: 'member', member: { id: current.selfId, name: 'Pilot', sample: null } })
+  replacement.send({ type: 'kills', kills: 1 })
+  expect(await peer.next()).toEqual({ type: 'kills', kills: 1 })
+})
+
+test('a full room accepts a replacement but no extra members', async () => {
+  const key = createRoomKey()
+  const reconnectToken = createRoomKey()
+  const pilots = Array.from({ length: 16 }, () => connect(key))
+
+  await Promise.all(pilots.map(pilot => pilot.opened))
+
+  for (const [index, pilot] of pilots.entries()) {
+    pilot.send({ type: 'join', name: String(index), reconnectToken: index === 0 ? reconnectToken : createRoomKey() })
+    expect((await pilot.next()).members).toHaveLength(index + 1)
+  }
+
+  const extra = connect(key)
+  const rejected = new Promise<number>(resolve =>
+    extra.socket.addEventListener('close', event => resolve(event.code), { once: true }))
+
+  await extra.opened
+  extra.send({ type: 'join', name: 'Extra' })
+  expect(await rejected).toBe(1008)
+
+  const replacement = connect(key)
+
+  await replacement.opened
+  replacement.send({ type: 'join', name: 'Returning', reconnectToken })
+  expect((await replacement.next()).members).toHaveLength(16)
+}, 15000)
+
 test("combat relay echoes sanitized calls and deduplicated absolute kill counts", async () => {
   const key = createRoomKey(), a = connect(key), b = connect(key);
   await Promise.all([a.opened, b.opened]);

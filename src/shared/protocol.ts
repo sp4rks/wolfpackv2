@@ -30,7 +30,7 @@ export function killIdentity(value: string): string | null {
 }
 
 export type ClientMessage =
-  | { type: "join"; name: string }
+  | { type: 'join'; name: string; reconnectToken?: string }
   | { type: "telemetry"; sample: Telemetry | null }
   | { type: "sighting"; sighting: RoomSighting }
   | { type: "kills"; kills: number | null };
@@ -96,8 +96,14 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   }
   const message = record(value);
   if (message?.type === "join") {
-    const name = displayName(message.name);
-    return name ? { type: "join", name } : null;
+    const name = displayName(message.name)
+    const reconnectToken = message.reconnectToken
+
+    if (!name) return null
+    if (reconnectToken === undefined) return { type: 'join', name }
+    if (!isRoomKey(reconnectToken)) return null
+
+    return { type: 'join', name, reconnectToken }
   }
   if (message?.type === "kills") {
     return message.kills === null || (Number.isSafeInteger(message.kills) && (message.kills as number) >= 0 && (message.kills as number) <= 100_000)

@@ -318,6 +318,7 @@ describe("protocol", () => {
   test("validates names and allowlists samples", () => {
     expect(parseClientMessage('{"type":"join","name":"  Ace  "}')).toEqual({ type: "join", name: "Ace" });
     expect(parseClientMessage('{"type":"join","name":"\\u0000"}')).toBeNull();
+    expect(parseClientMessage('{"type":"join","name":"Ace","reconnectToken":"invalid"}')).toBeNull()
     expect(parseClientMessage("x".repeat(2049))).toBeNull();
     expect(parseClientMessage('{"type":"telemetry","sample":{"enemy":2}}')).toBeNull();
     expect(parseClientMessage('{"type":"telemetry","sample":{"iasKph":100,"enemy":2}}')).toEqual({
