@@ -288,7 +288,8 @@ test("responsive live layout, accessible icon controls and native map aspect", a
         expect(layout.sightings.left).toBeGreaterThanOrEqual(layout.map.right - 1);
         expect(layout.sightings.left).toBeCloseTo(layout.instruments.left, 0);
         expect(layout.sightings.width).toBeCloseTo(layout.instruments.width, 0);
-        expect(layout.sightings.bottom).toBeLessThanOrEqual(layout.instruments.top);
+        expect(layout.sightings.bottom + 12).toBeCloseTo(layout.instruments.top, 0)
+        expect(layout.map.bottom).toBeCloseTo(layout.instruments.bottom, 0)
         expect(layout.map.width / (layout.map.width + layout.sightings.width)).toBeCloseTo(0.432, 3)
       } else {
         expect(layout.map.width / layout.squad.width).toBeCloseTo(0.8, 3)
@@ -391,8 +392,8 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
         const own = ownEl.getBoundingClientRect();
         const label = document.querySelector("#map-metadata")!.getBoundingClientRect();
         const north = document.querySelector("#live-map-frame .map-overlay .map-scale")!.getBoundingClientRect();
-        const sightings = document.querySelector(".sightings")!.getBoundingClientRect();
-        return { x: (marker.left + marker.width / 2 - image.left) / image.width, y: (marker.top + marker.height / 2 - image.top) / image.height, spanX: (marker.left + marker.width / 2 - own.left - own.width / 2) / map.width, spanY: (own.top + own.height / 2 - marker.top - marker.height / 2) / map.height, ratio: image.width / image.height, width: image.width / map.width, markerWidth: marker.width, markerHeight: marker.height, label: label.toJSON(), map: map.toJSON(), north: north.toJSON(), sightingsTop: sightings.top, inMap: !!document.querySelector("#map #map-metadata"), inFrame: !!document.querySelector("#live-map-frame .map-overlay .map-scale"), ownWidth: own.width, ownHeight: own.height, ownBackground: getComputedStyle(ownEl).backgroundColor, ownRadius: getComputedStyle(ownEl).borderRadius, friendlyBackground: getComputedStyle(document.querySelector(".live-contact.friendly")!).backgroundColor, ownZIndex: parseInt(getComputedStyle(ownEl).zIndex), friendlyZIndex: parseInt(getComputedStyle(document.querySelector(".live-contact.friendly")!).zIndex) || 0 };
+        const instruments = document.querySelector('.instruments')!.getBoundingClientRect()
+        return { x: (marker.left + marker.width / 2 - image.left) / image.width, y: (marker.top + marker.height / 2 - image.top) / image.height, spanX: (marker.left + marker.width / 2 - own.left - own.width / 2) / map.width, spanY: (own.top + own.height / 2 - marker.top - marker.height / 2) / map.height, ratio: image.width / image.height, width: image.width / map.width, markerWidth: marker.width, markerHeight: marker.height, label: label.toJSON(), map: map.toJSON(), north: north.toJSON(), instrumentsBottom: instruments.bottom, inMap: !!document.querySelector("#map #map-metadata"), inFrame: !!document.querySelector("#live-map-frame .map-overlay .map-scale"), ownWidth: own.width, ownHeight: own.height, ownBackground: getComputedStyle(ownEl).backgroundColor, ownRadius: getComputedStyle(ownEl).borderRadius, friendlyBackground: getComputedStyle(document.querySelector(".live-contact.friendly")!).backgroundColor, ownZIndex: parseInt(getComputedStyle(ownEl).zIndex), friendlyZIndex: parseInt(getComputedStyle(document.querySelector(".live-contact.friendly")!).zIndex) || 0 };
       });
       expect(position.ratio).toBeCloseTo(2, 2);
       expect(position.width).toBeCloseTo(1.6, 2);
@@ -408,7 +409,7 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
       expect(position.north.top).toBeGreaterThanOrEqual(position.map.top - 1);
       expect(position.north.bottom).toBeLessThanOrEqual(position.map.bottom + 1);
       expect(position.north.left).toBeGreaterThanOrEqual(position.label.right - 1);
-      if (width >= 701 && width > height) expect(Math.abs(position.map.top - position.sightingsTop)).toBeLessThanOrEqual(1);
+      if (width >= 701 && width > height) expect(position.map.bottom).toBeCloseTo(position.instrumentsBottom, 0)
       expect(position.ownWidth).toBe(12); expect(position.ownHeight).toBe(12);
       expect(position.ownRadius).toBe("50%");
       expect(position.ownBackground).toBe("rgb(63, 191, 95)");
@@ -757,9 +758,24 @@ test("populated sightings reflow within a narrow landscape pane", async () => {
     });
     await page.goto(origin);
     await waitText(page, "#sighting-empty", "Waiting for a new English");
+    const list = page.locator('.sightings .table-wrap')
+
+    expect(await list.evaluate(el => getComputedStyle(el).maskImage)).toBe('none')
     const player = "LongPilot".repeat(12), aircraft = "LongAircraft".repeat(10);
     messages = [...messages, { id: 2, msg: `Attack ${player}(${aircraft})! [D4, alt. 4200 m]`, sender: "Scout", enemy: false }];
     await waitText(page, "#sighting-rows", player);
+    await page.waitForFunction(() => {
+      const list = document.querySelector('.sightings .table-wrap')!
+
+      return list.scrollHeight > list.clientHeight && getComputedStyle(list).maskImage.includes('linear-gradient')
+    })
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.sightings .table-wrap')!).maskImage === 'none')
+    const map = await page.locator('#map').boundingBox()
+    const instruments = await page.locator('.instruments').boundingBox()
+
+    expect(map!.y + map!.height).toBeCloseTo(instruments!.y + instruments!.height, 0)
+
     for (const fontSize of ["", "24px"]) {
       await page.evaluate(size => { document.documentElement.style.fontSize = size; }, fontSize);
       const bounds = await page.evaluate(() => {
