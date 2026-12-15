@@ -229,13 +229,35 @@
                 >Fixed to this computer’s loopback endpoint; Wolf Pack cannot change the target.</small
               ></label
             >
-            <label for="settings-skin"><span id="settings-skin-label">Skin</span><select id="settings-skin" name="skin" aria-labelledby="settings-skin-label" aria-describedby="settings-skin-help">
-              <option value="default">Default</option>
-              <option value="usa">USA</option>
-              <option value="great-britain">Great Britain</option>
-              <option value="germany">Germany</option>
-              <option value="japan">Japan</option>
-            </select><small id="settings-skin-help">Applies and saves immediately.</small></label>
+            <fieldset id="settings-skin" aria-describedby="settings-skin-help">
+              <legend>Skin</legend>
+              <label>
+                <input type="radio" name="skin" value="default">
+                <img src="/wolf.png" width="52" height="52" alt="">
+                Default
+              </label>
+              <label>
+                <input type="radio" name="skin" value="usa">
+                <img src="/emblems/usa.svg" width="52" height="52" alt="">
+                USA
+              </label>
+              <label>
+                <input type="radio" name="skin" value="great-britain">
+                <img src="/emblems/great-britain.svg" width="52" height="52" alt="">
+                Great Britain
+              </label>
+              <label>
+                <input type="radio" name="skin" value="germany">
+                <img src="/emblems/germany.svg" width="52" height="52" alt="">
+                Germany
+              </label>
+              <label>
+                <input type="radio" name="skin" value="japan">
+                <img src="/emblems/japan.svg" width="52" height="52" alt="">
+                Japan
+              </label>
+            </fieldset>
+            <small id="settings-skin-help">Applies and saves immediately.</small>
             <label class="sharing-preference"><input type="checkbox" name="playerStats"> Look up public player stats
               <small>On by default. New locally observed target nicknames are sent via Wolf Pack to ThunderSkill; squad-only sightings are not looked up. Chat text, reporter, position, squad and telemetry are not sent. Turn off to stop lookups and clear results. These are apparent targets, not verified enemies.</small>
             </label>

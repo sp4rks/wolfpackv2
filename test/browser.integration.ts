@@ -171,8 +171,16 @@ test('settings skin applies immediately and keeps its aircraft cycle after reloa
     const next = page.getByRole('button', { name: 'Next aircraft' })
     const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
     const openSettings = () => page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const skins = settings.getByRole('group', { name: 'Skin' })
+
+    // Click the badge to verify that the whole tile selects its radio.
     const chooseSkin = async (skin: string) => {
-      await page.getByLabel('Skin', { exact: true }).selectOption(skin)
+      const badge = skins.locator(`input[value="${skin}"] + img`)
+
+      await badge.click()
+      expect(await badge.getAttribute('src')).toBe(skin === 'default' ? '/wolf.png' : `/emblems/${skin}.svg`)
+      expect(await badge.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+      expect(await skins.getByRole('radio', { checked: true }).inputValue()).toBe(skin)
       expect(await settings.isVisible()).toBe(true)
       expect(await page.locator('html').getAttribute('data-skin')).toBe(skin === 'default' ? null : skin)
       expect(await page.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!).skin)).toBe(skin)
@@ -248,6 +256,12 @@ test('settings skin applies immediately and keeps its aircraft cycle after reloa
     await page.reload()
     expect(await print()).toBe('a6m2-zero')
     expect(await page.locator('html').getAttribute('data-skin')).toBe('japan')
+    await openSettings()
+    expect(await skins.getByRole('radio', { name: 'Japan' }).isChecked()).toBe(true)
+    await skins.getByRole('radio', { name: 'Japan' }).press('ArrowLeft')
+    expect(await skins.getByRole('radio', { name: 'Germany' }).isChecked()).toBe(true)
+    expect(await page.locator('html').getAttribute('data-skin')).toBe('germany')
+    await closeSettings()
     await page.evaluate(() => localStorage.setItem('wolfpack-v2-preferences', JSON.stringify({ skin: 'unsupported' })))
     await page.reload()
     expect(await print()).toBe('p-51d-30')
@@ -256,6 +270,8 @@ test('settings skin applies immediately and keeps its aircraft cycle after reloa
 
     await page.setViewportSize({ width: 320, height: 640 })
     await openSettings()
+    expect(await skins.getByRole('radio', { name: 'Default' }).isChecked()).toBe(true)
+    expect(await settings.locator('.dialog-body').evaluate(body => body.scrollWidth <= body.clientWidth)).toBe(true)
     await chooseSkin('germany')
     expect(await print()).toBe('bf-109-f-4')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

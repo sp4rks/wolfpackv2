@@ -658,9 +658,10 @@ const dialog = $<HTMLDialogElement>("#settings-dialog");
 const form = $<HTMLFormElement>("#settings-form");
 form.noValidate = true; // Validate after selecting the tab containing a bad field.
 const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement;
-const skinField = $<HTMLSelectElement>("#settings-skin");
+const skinField = form.elements.namedItem('skin') as RadioNodeList
 const saveFields = ["player", ...Object.keys(choices).filter(name => name !== "skin")] as (keyof Preferences)[];
-skinField.addEventListener("change", () => {
+
+$('#settings-skin').addEventListener('change', () => {
   // Save only the skin; leave the rest of the open form as an unsaved draft.
   prefs = preferences({ ...prefs, skin: skinField.value });
   skinField.value = prefs.skin;
