@@ -24,8 +24,7 @@ def prepare_page(page: Page) -> None:
 
 def project_checks(page: Page, viewport: tuple[int, int]) -> None:
     image = page.locator("#aircraft-print img")
-    if not image.is_visible():
-        raise AssertionError("expected an offline aircraft print; image is not visible")
+    image.wait_for(state="visible", timeout=1500)
     error = image.evaluate("""async img => {
         let timer;
         try {

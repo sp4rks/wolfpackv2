@@ -124,8 +124,8 @@ For routine browser checks, prefer the self-contained verifier.
 | Opt-in sighting diagnostics | Client: [`diagnostics.ts`](src/client/diagnostics.ts), with callout detection and altitude merges in [`chat.ts`](src/client/chat.ts). Worker: [`diagnostics.ts`](src/worker/diagnostics.ts). |
 | Worker and bindings | [`cloudflare.config.ts`](cloudflare.config.ts) configures assets, the custom domain, the SQLite-backed squad Durable Object, the reference database, and the lookup rate limiter. |
 
-The flight board follows guide v0.2 in `designs/wolfpack-v2` at
-`15b1953fa093917c1db7584893f02bbf52e558dd`. The guide’s sample flight and
+The flight board follows guide v0.3 in `designs/wolfpack-v2` at
+`430926cb89adf2e984367b740c83da95ab82612a`. The guide’s sample flight and
 fictional chart are for reference only. The dashboard shows aircraft prints
 until the game map loads. [Portrait panel order](src/client/portrait-order.ts)
 is saved locally under `wolfpack-v2-portrait-order`, separate from game and

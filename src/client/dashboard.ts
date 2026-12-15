@@ -13,7 +13,7 @@ import { altitudeConflict, altitudeDropTracker, isCalloutMessage, mergeSighting,
 import type { Sighting } from "./chat.ts";
 import { sightingDiagnostics } from "./diagnostics.ts";
 import { addHistory, altitude, bearing, choices, climb, climbAngle, climbUnit, defaults, emptyHistories, preferences, speed, speedUnit, temperature, tempUnit } from "./derived.ts";
-import type { HistoryKey, Preferences } from "./derived.ts";
+import type { HistoryKey, Preferences, Skin } from "./derived.ts";
 
 const $ = <T extends Element = HTMLElement>(selector: string): T => {
   const el = document.querySelector<T>(selector);
@@ -296,17 +296,27 @@ function setupAircraftPrints() {
   const panel = $('#aircraft-prints')
   const frame = $('#aircraft-print')
   const caption = $('#aircraft-name')
-  const prints = [
-    { name: caption.textContent, src: $<HTMLImageElement>('#aircraft-print img').src },
-    { name: 'Spitfire F Mk IX', src: '/aircraft/spitfire-f-mk-ix.webp' },
-    { name: 'Fw 190 A-5', src: '/aircraft/fw-190-a-5.webp' },
-    { name: 'Bf 109 F-4', src: '/aircraft/bf-109-f-4.webp' },
-    { name: 'F4U-1A Corsair', src: '/aircraft/f4u-1a.webp' },
-  ]
+  const catalog = [
+    { nation: 'usa', name: 'P-51D-30 Mustang', file: 'p-51d-30' },
+    { nation: 'great-britain', name: 'Spitfire F Mk IX', file: 'spitfire-f-mk-ix' },
+    { nation: 'germany', name: 'Fw 190 A-5', file: 'fw-190-a-5' },
+    { nation: 'japan', name: 'A6M2 Zero', file: 'a6m2-zero' },
+    { nation: 'usa', name: 'P-38J Lightning', file: 'p-38j' },
+    { nation: 'great-britain', name: 'Hurricane Mk I', file: 'hurricane-mk-i' },
+    { nation: 'germany', name: 'Me 262 A-1a', file: 'me-262-a-1a' },
+    { nation: 'japan', name: 'Ki-43-II Hayabusa', file: 'ki-43-ii' },
+    { nation: 'great-britain', name: 'Mosquito FB Mk VI', file: 'mosquito-fb-mk-vi' },
+    { nation: 'germany', name: 'Bf 109 F-4', file: 'bf-109-f-4' },
+    { nation: 'japan', name: 'N1K2-J Shiden-Kai', file: 'n1k2-j' },
+    { nation: 'usa', name: 'F4U-1A Corsair', file: 'f4u-1a' },
+  ] satisfies { nation: Exclude<Skin, 'default'>; name: string; file: string }[]
+  const openingFiles = { usa: 'p-51d-30', 'great-britain': 'spitfire-f-mk-ix', germany: 'bf-109-f-4', japan: 'a6m2-zero' }
+  let prints = catalog
+  let skin: Skin | undefined
   const toggle = $('#toggle-rotation')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   let paused = reducedMotion.matches
-  let current = 0
+  let current = -1
   let requested = 0
   let timer: number | undefined
   let pending: HTMLImageElement | undefined
@@ -328,7 +338,7 @@ function setupAircraftPrints() {
 
     pending = image
     image.alt = ''
-    image.src = print.src
+    image.src = `/aircraft/${print.file}.webp`
     schedule()
 
     try {
@@ -347,8 +357,9 @@ function setupAircraftPrints() {
   // Invalidate in-flight navigation when the tab or print panel leaves view.
   function syncVisibility() {
     pending = undefined
-    requested = current
-    schedule()
+    requested = Math.max(current, 0)
+    if (current < 0 && !panel.hidden && !document.hidden) void show(0)
+    else schedule()
   }
 
   // An explicit resume is available even when reduced motion is the initial preference.
@@ -357,7 +368,7 @@ function setupAircraftPrints() {
     toggle.setAttribute('aria-label', paused ? 'Resume rotation' : 'Pause rotation')
     $('#toggle-rotation path').setAttribute('d', paused ? 'M6 4v16l14-8Z' : 'M6 5h4v14H6zm8 0h4v14h-4z')
     caption.setAttribute('aria-live', paused ? 'polite' : 'off')
-    syncVisibility()
+    if (skin !== undefined) syncVisibility()
   }
 
   $('#previous-aircraft').addEventListener('click', () => show(-1))
@@ -365,16 +376,57 @@ function setupAircraftPrints() {
   toggle.addEventListener('click', () => setPaused(!paused))
   document.addEventListener('visibilitychange', syncVisibility)
   reducedMotion.addEventListener('change', () => setPaused(reducedMotion.matches))
-  setPaused(paused)
-
-  return (showPrints: boolean) => {
-    if (panel.hidden === !showPrints) return
-    panel.hidden = !showPrints
+  function selectSkin(next: Skin) {
+    if (skin === next) return
+    skin = next
+    if (next === 'default') {
+      prints = catalog
+    } else {
+      prints = catalog.filter(print => print.nation === next)
+      const openingIndex = prints.findIndex(print => print.file === openingFiles[next])
+      prints = [...prints.slice(openingIndex), ...prints.slice(0, openingIndex)]
+    }
+    // Hide the old nation's print immediately, and ignore pending decodes from it.
+    current = -1
+    frame.replaceChildren()
+    caption.textContent = 'Loading aircraft…'
     syncVisibility()
+  }
+
+  return {
+    start() { setPaused(paused) },
+    selectSkin,
+    setVisible(showPrints: boolean) {
+      if (panel.hidden === !showPrints) return
+      panel.hidden = !showPrints
+      syncVisibility()
+    },
   }
 }
 
-const showAircraftPrints = setupAircraftPrints()
+const aircraftPrints = setupAircraftPrints()
+
+function applySkin(skin: Skin) {
+  const root = document.documentElement
+  if (skin === 'default') delete root.dataset.skin
+  else root.dataset.skin = skin
+
+  const mark = $<HTMLImageElement>('.brand img')
+  const favicon = $<HTMLLinkElement>('link[rel=icon]')
+  const wings = $<HTMLImageElement>('.skin-wings')
+  const emblem = skin === 'default' ? '/wolf.png' : `/emblems/${skin}.svg`
+  mark.src = emblem
+  favicon.href = emblem
+  favicon.type = skin === 'default' ? 'image/png' : 'image/svg+xml'
+  wings.hidden = skin === 'default'
+  if (skin === 'default') wings.removeAttribute('src')
+  else wings.src = `/emblems/${skin}-wings.svg`
+  $<SVGSVGElement>('h1 svg').toggleAttribute('hidden', skin !== 'default')
+  aircraftPrints.selectSkin(skin)
+}
+
+aircraftPrints.start()
+applySkin(prefs.skin)
 
 function renderContacts(): void {
   const loaded = !mapImage.hidden;
@@ -388,7 +440,7 @@ function renderContacts(): void {
     marker.style.left = `${(contact.x - crop.x) / crop.size * 100}%`; marker.style.top = `${(contact.y - crop.y) / crop.size * 100}%`;
     layer.append(marker);
   }
-  showAircraftPrints(!loaded)
+  aircraftPrints.setVisible(!loaded)
   visible("#live-map-frame", loaded);
   visible("#map-metadata", loaded);
   $('#contacts-status').classList.toggle('visually-hidden', !loaded || contactsStatus !== 'unavailable')
@@ -625,6 +677,7 @@ form.addEventListener("submit", event => {
   if (!player.checkValidity()) { section("configuration"); player.reportValidity(); return; }
   const candidate = Object.fromEntries(["player", ...Object.keys(choices)].map(name => [name, field(name).value]));
   prefs = preferences({ ...prefs, ...candidate, playerStats: (field("playerStats") as HTMLInputElement).checked, diagnostics: (field("diagnostics") as HTMLInputElement).checked }); if (!prefs.playerStats) profiles.clear(); diagnostics.setEnabled(prefs.diagnostics); if (!prefs.diagnostics) altitudeDrops.clear(); diagnostics.setPlayer(prefs.player); savePrefs(); dialog.close(); syncPublishing();
+  applySkin(prefs.skin);
   renderInstruments(); renderSquad(); renderReports();
   if (squad) text("#squad-status", "Preferences saved. Player name changes apply on rejoin.");
 });

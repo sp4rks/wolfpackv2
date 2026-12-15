@@ -1,12 +1,14 @@
 import type { Telemetry } from "../shared/protocol.ts";
 
+const skins = ["default", "usa", "great-britain", "germany", "japan"] as const;
+export type Skin = typeof skins[number];
 export type Preferences = {
   player: string; squad: string; speed: "kmh" | "mph" | "kn";
   altitude: "m" | "ft"; distance: "km" | "mi" | "ft" | "yd" | "nm";
-  climb: "ms" | "ftmin"; temp: "c" | "f"; shareInstruments: boolean; playerStats: boolean; diagnostics: boolean;
+  climb: "ms" | "ftmin"; temp: "c" | "f"; shareInstruments: boolean; playerStats: boolean; diagnostics: boolean; skin: Skin;
 };
-export const defaults: Preferences = { player: "You", squad: "Wolf Pack", speed: "kmh", altitude: "m", distance: "km", climb: "ms", temp: "c", shareInstruments: true, playerStats: true, diagnostics: false };
-export const choices = { speed: ["kmh", "mph", "kn"], altitude: ["m", "ft"], distance: ["km", "mi", "ft", "yd", "nm"], climb: ["ms", "ftmin"], temp: ["c", "f"] } as const;
+export const defaults: Preferences = { player: "You", squad: "Wolf Pack", speed: "kmh", altitude: "m", distance: "km", climb: "ms", temp: "c", shareInstruments: true, playerStats: true, diagnostics: false, skin: "default" };
+export const choices = { speed: ["kmh", "mph", "kn"], altitude: ["m", "ft"], distance: ["km", "mi", "ft", "yd", "nm"], climb: ["ms", "ftmin"], temp: ["c", "f"], skin: skins } as const;
 export function preferences(value: unknown): Preferences {
   const result = { ...defaults };
   if (!value || typeof value !== "object" || Array.isArray(value)) return result;

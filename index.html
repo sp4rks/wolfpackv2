@@ -38,6 +38,7 @@
     </aside>
     <main id="main" class="page">
       <h1>
+        <img class="skin-wings" width="78" height="28" alt="" hidden>
         <svg viewBox="0 0 78 28" aria-hidden="true">
           <path d="M1 4h25l-2 4H5Zm6 6h17l-.1 4H11Zm6 6h11l1.5 4H17ZM77 4H52l2 4h19Zm-6 6H54l.1 4H67Zm-6 6H54l-1.5 4H61Z"/>
           <circle cx="39" cy="13" r="12" fill="none" stroke="currentColor" stroke-width="2"/>
@@ -127,10 +128,8 @@
               <div id="live-contacts" aria-hidden="true"></div>
             </div>
             <div id="aircraft-prints">
-              <div id="aircraft-print">
-                <img src="/aircraft/p-51d-30.webp" width="1408" height="1408" alt="">
-              </div>
-              <strong id="aircraft-name">P-51D-30 Mustang</strong>
+              <div id="aircraft-print"></div>
+              <strong id="aircraft-name"></strong>
               <div class="print-controls" role="group" aria-label="Aircraft prints">
                 <button id="previous-aircraft" type="button" aria-label="Previous aircraft">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
@@ -230,6 +229,13 @@
                 >Fixed to this computer’s loopback endpoint; Wolf Pack cannot change the target.</small
               ></label
             >
+            <label for="settings-skin"><span id="settings-skin-label">Skin</span><select id="settings-skin" name="skin" aria-labelledby="settings-skin-label">
+              <option value="default">Default</option>
+              <option value="usa">USA</option>
+              <option value="great-britain">Great Britain</option>
+              <option value="germany">Germany</option>
+              <option value="japan">Japan</option>
+            </select></label>
             <label class="sharing-preference"><input type="checkbox" name="playerStats"> Look up public player stats
               <small>On by default. New locally observed target nicknames are sent via Wolf Pack to ThunderSkill; squad-only sightings are not looked up. Chat text, reporter, position, squad and telemetry are not sent. Turn off to stop lookups and clear results. These are apparent targets, not verified enemies.</small>
             </label>

@@ -158,6 +158,92 @@ test('offline aircraft prints rotate, respect pause and yield to the live map', 
   }
 }, 30_000)
 
+test('settings skin selects its own aircraft cycle and survives reload', async () => {
+  const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium' })
+  try {
+    const page = await instance.newPage({ reducedMotion: 'reduce' })
+    const catalog = {
+      usa: ['p-51d-30', 'p-38j', 'f4u-1a'],
+      'great-britain': ['spitfire-f-mk-ix', 'hurricane-mk-i', 'mosquito-fb-mk-vi'],
+      germany: ['bf-109-f-4', 'fw-190-a-5', 'me-262-a-1a'],
+      japan: ['a6m2-zero', 'ki-43-ii', 'n1k2-j'],
+    }
+    const next = page.getByRole('button', { name: 'Next aircraft' })
+    const chooseSkin = async (skin: string) => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await page.getByLabel('Skin', { exact: true }).selectOption(skin)
+      await page.locator('#settings-form button[type=submit]').click()
+    }
+    const print = async (previous?: string) => page.waitForFunction(old => {
+      const item = document.querySelector<HTMLImageElement>('#aircraft-print img')
+      if (!item?.naturalWidth || item.naturalWidth !== item.naturalHeight) return false
+      const file = item.src.split('/').at(-1)!.replace(/\.webp$/, '')
+      return file !== old && file
+    }, previous, { timeout: 9000 }).then(handle => handle.jsonValue())
+
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: { valid: false }, headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+    await page.goto(origin)
+    expect(await print()).toBe('p-51d-30')
+    // Delay a previously unseen opening print and verify that the old one clears
+    // immediately when Settings saves the new skin, not just after it decodes.
+    let allowImage!: () => void
+    const hold = new Promise<void>(resolve => { allowImage = resolve })
+    await page.route('**/aircraft/a6m2-zero.webp', async route => { await hold; await route.continue() }, { times: 1 })
+    try {
+      await chooseSkin('japan')
+      expect(await page.locator('#aircraft-print img').count()).toBe(0)
+    } finally {
+      allowImage()
+    }
+    expect(await print()).toBe('a6m2-zero')
+    await chooseSkin('default')
+    const defaultFirst = await print()
+    let previous = defaultFirst
+    const all = [defaultFirst]
+    for (let i = 1; i <= 12; i++) {
+      await next.click()
+      previous = await print(previous)
+      all.push(previous)
+    }
+    expect(all.pop()).toBe(defaultFirst)
+    expect(all.sort()).toEqual(Object.values(catalog).flat().sort())
+
+    for (const [skin, expected] of Object.entries(catalog)) {
+      await chooseSkin(skin)
+      expect(await page.locator('html').getAttribute('data-skin')).toBe(skin)
+      expect(await page.locator('.brand img').getAttribute('src')).toBe(`/emblems/${skin}.svg`)
+      await page.waitForFunction(skin => {
+        const emblem = document.querySelector<HTMLImageElement>('h1 .skin-wings')
+        return emblem?.naturalWidth && !emblem.hidden && emblem.src.endsWith(`/emblems/${skin}-wings.svg`)
+      }, skin, { timeout: 9000 })
+      const first = await print()
+      expect(first).toBe(expected[0]!)
+      previous = first
+      const country = [first]
+      for (let i = 1; i <= 3; i++) {
+        await next.click()
+        previous = await print(previous)
+        country.push(previous)
+      }
+      expect(country.pop()).toBe(first)
+      expect(country.sort()).toEqual([...expected].sort())
+    }
+
+    await page.reload()
+    expect(await print()).toBe('a6m2-zero')
+    expect(await page.locator('html').getAttribute('data-skin')).toBe('japan')
+    await page.evaluate(() => localStorage.setItem('wolfpack-v2-preferences', JSON.stringify({ skin: 'unsupported' })))
+    await page.reload()
+    expect(await print()).toBe('p-51d-30')
+    expect(await page.locator('html').getAttribute('data-skin')).toBeNull()
+    expect(await page.locator('h1 .skin-wings').isVisible()).toBe(false)
+  } finally {
+    await instance.close()
+  }
+}, 60_000)
+
 test('portrait panel order supports dragging, keyboard and tap without changing the landscape layout', async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium' })
 
