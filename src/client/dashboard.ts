@@ -658,11 +658,21 @@ const dialog = $<HTMLDialogElement>("#settings-dialog");
 const form = $<HTMLFormElement>("#settings-form");
 form.noValidate = true; // Validate after selecting the tab containing a bad field.
 const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement;
+const skinField = $<HTMLSelectElement>("#settings-skin");
+const saveFields = ["player", ...Object.keys(choices).filter(name => name !== "skin")] as (keyof Preferences)[];
+skinField.addEventListener("change", () => {
+  // Save only the skin; leave the rest of the open form as an unsaved draft.
+  prefs = preferences({ ...prefs, skin: skinField.value });
+  skinField.value = prefs.skin;
+  applySkin(prefs.skin);
+  savePrefs();
+});
 function section(name: string): void {
   for (const id of ["configuration", "display"]) { visible(`#${id}`, id === name); $(`[data-section="${id}"]`).setAttribute("aria-pressed", String(id === name)); }
 }
 $("#open-settings").addEventListener("click", () => {
-  for (const name of ["player", ...Object.keys(choices)] as (keyof Preferences)[]) field(name).value = String(prefs[name]);
+  for (const name of saveFields) field(name).value = String(prefs[name]);
+  skinField.value = prefs.skin;
   (field("playerStats") as HTMLInputElement).checked = prefs.playerStats;
   (field("diagnostics") as HTMLInputElement).checked = prefs.diagnostics;
   field("endpoint").value = GAME_ORIGIN; section("configuration"); dialog.showModal();
@@ -675,9 +685,8 @@ form.addEventListener("submit", event => {
   const player = field("player");
   player.setCustomValidity(displayName(player.value) ? "" : "Enter a name of up to 32 characters without control characters.");
   if (!player.checkValidity()) { section("configuration"); player.reportValidity(); return; }
-  const candidate = Object.fromEntries(["player", ...Object.keys(choices)].map(name => [name, field(name).value]));
+  const candidate = Object.fromEntries(saveFields.map(name => [name, field(name).value]));
   prefs = preferences({ ...prefs, ...candidate, playerStats: (field("playerStats") as HTMLInputElement).checked, diagnostics: (field("diagnostics") as HTMLInputElement).checked }); if (!prefs.playerStats) profiles.clear(); diagnostics.setEnabled(prefs.diagnostics); if (!prefs.diagnostics) altitudeDrops.clear(); diagnostics.setPlayer(prefs.player); savePrefs(); dialog.close(); syncPublishing();
-  applySkin(prefs.skin);
   renderInstruments(); renderSquad(); renderReports();
   if (squad) text("#squad-status", "Preferences saved. Player name changes apply on rejoin.");
 });

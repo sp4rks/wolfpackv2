@@ -158,7 +158,7 @@ test('offline aircraft prints rotate, respect pause and yield to the live map', 
   }
 }, 30_000)
 
-test('settings skin selects its own aircraft cycle and survives reload', async () => {
+test('settings skin applies immediately and keeps its aircraft cycle after reload', async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium' })
   try {
     const page = await instance.newPage({ reducedMotion: 'reduce' })
@@ -169,11 +169,15 @@ test('settings skin selects its own aircraft cycle and survives reload', async (
       japan: ['a6m2-zero', 'ki-43-ii', 'n1k2-j'],
     }
     const next = page.getByRole('button', { name: 'Next aircraft' })
+    const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+    const openSettings = () => page.getByRole('button', { name: 'Settings', exact: true }).click()
     const chooseSkin = async (skin: string) => {
-      await page.getByRole('button', { name: 'Settings', exact: true }).click()
       await page.getByLabel('Skin', { exact: true }).selectOption(skin)
-      await page.locator('#settings-form button[type=submit]').click()
+      expect(await settings.isVisible()).toBe(true)
+      expect(await page.locator('html').getAttribute('data-skin')).toBe(skin === 'default' ? null : skin)
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!).skin)).toBe(skin)
     }
+    const closeSettings = () => page.getByRole('button', { name: 'Close settings' }).click()
     const print = async (previous?: string) => page.waitForFunction(old => {
       const item = document.querySelector<HTMLImageElement>('#aircraft-print img')
       if (!item?.naturalWidth || item.naturalWidth !== item.naturalHeight) return false
@@ -187,18 +191,25 @@ test('settings skin selects its own aircraft cycle and survives reload', async (
     await page.goto(origin)
     expect(await print()).toBe('p-51d-30')
     // Delay a previously unseen opening print and verify that the old one clears
-    // immediately when Settings saves the new skin, not just after it decodes.
+    // immediately when the new skin is selected, not just after it decodes.
     let allowImage!: () => void
     const hold = new Promise<void>(resolve => { allowImage = resolve })
     await page.route('**/aircraft/a6m2-zero.webp', async route => { await hold; await route.continue() }, { times: 1 })
     try {
+      await openSettings()
+      await page.locator('#settings-form [name=player]').fill('')
+      await page.locator('#settings-form [name=diagnostics]').check()
       await chooseSkin('japan')
       expect(await page.locator('#aircraft-print img').count()).toBe(0)
+      expect(await page.locator('#settings-form [name=player]').inputValue()).toBe('')
+      expect(await page.locator('#settings-form [name=diagnostics]').isChecked()).toBe(true)
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!))).toMatchObject({ player: 'You', diagnostics: false })
     } finally {
       allowImage()
     }
     expect(await print()).toBe('a6m2-zero')
     await chooseSkin('default')
+    await settings.getByRole('button', { name: 'Cancel', exact: true }).click()
     const defaultFirst = await print()
     let previous = defaultFirst
     const all = [defaultFirst]
@@ -211,8 +222,11 @@ test('settings skin selects its own aircraft cycle and survives reload', async (
     expect(all.sort()).toEqual(Object.values(catalog).flat().sort())
 
     for (const [skin, expected] of Object.entries(catalog)) {
+      await openSettings()
+      expect(await page.locator('#settings-form [name=player]').inputValue()).toBe('You')
+      expect(await page.locator('#settings-form [name=diagnostics]').isChecked()).toBe(false)
       await chooseSkin(skin)
-      expect(await page.locator('html').getAttribute('data-skin')).toBe(skin)
+      await closeSettings()
       expect(await page.locator('.brand img').getAttribute('src')).toBe(`/emblems/${skin}.svg`)
       await page.waitForFunction(skin => {
         const emblem = document.querySelector<HTMLImageElement>('h1 .skin-wings')
@@ -239,6 +253,13 @@ test('settings skin selects its own aircraft cycle and survives reload', async (
     expect(await print()).toBe('p-51d-30')
     expect(await page.locator('html').getAttribute('data-skin')).toBeNull()
     expect(await page.locator('h1 .skin-wings').isVisible()).toBe(false)
+
+    await page.setViewportSize({ width: 320, height: 640 })
+    await openSettings()
+    await chooseSkin('germany')
+    expect(await print()).toBe('bf-109-f-4')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await closeSettings()
   } finally {
     await instance.close()
   }

@@ -34,7 +34,7 @@ Rejoining leaves the game feed running and skips any calls missed while offline.
 When the map is unavailable, Wolf Pack shows aircraft prints. Use the controls
 below the print to pause rotation or browse the aircraft. In **Settings → Skin**,
 Default rotates all twelve prints. Each national skin rotates only its three
-aircraft and your selection stays in this browser. If you prefer reduced
+aircraft. Skin changes apply immediately and are saved in this browser. If you prefer reduced
 motion in your system settings, rotation starts paused. The live map replaces
 the print as soon as it loads.
 
