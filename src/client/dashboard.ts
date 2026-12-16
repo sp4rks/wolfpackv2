@@ -406,18 +406,21 @@ function setupAircraftPrints() {
 
 const aircraftPrints = setupAircraftPrints()
 
+// Use the Settings badge for both the dashboard brand and browser icon.
 function applySkin(skin: Skin) {
   const root = document.documentElement
+
   if (skin === 'default') delete root.dataset.skin
   else root.dataset.skin = skin
 
   const mark = $<HTMLImageElement>('.brand img')
   const favicon = $<HTMLLinkElement>('link[rel=icon]')
   const wings = $<HTMLImageElement>('.skin-wings')
-  const emblem = skin === 'default' ? '/wolf.png' : `/emblems/${skin}.svg`
+  const emblem = $<HTMLImageElement>(`#settings-skin input[value="${skin}"] + img`).getAttribute('src')!
+
   mark.src = emblem
+  favicon.type = emblem.endsWith('.png') ? 'image/png' : 'image/svg+xml'
   favicon.href = emblem
-  favicon.type = skin === 'default' ? 'image/png' : 'image/svg+xml'
   wings.hidden = skin === 'default'
   if (skin === 'default') wings.removeAttribute('src')
   else wings.src = `/emblems/${skin}-wings.svg`

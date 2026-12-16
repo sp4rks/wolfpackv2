@@ -176,9 +176,15 @@ test('settings skin applies immediately and keeps its aircraft cycle after reloa
     // Click the badge to verify that the whole tile selects its radio.
     const chooseSkin = async (skin: string) => {
       const badge = skins.locator(`input[value="${skin}"] + img`)
+      const favicon = page.locator('link[rel=icon]')
+      const png = skin === 'default' || skin === 'japan'
+      const emblem = skin === 'default' ? '/wolf.png' : `/emblems/${skin}.${png ? 'png' : 'svg'}`
 
       await badge.click()
-      expect(await badge.getAttribute('src')).toBe(skin === 'default' ? '/wolf.png' : `/emblems/${skin}.svg`)
+      expect(await badge.getAttribute('src')).toBe(emblem)
+      expect(await page.locator('.brand img').getAttribute('src')).toBe(emblem)
+      expect(await favicon.getAttribute('href')).toBe(emblem)
+      expect(await favicon.getAttribute('type')).toBe(png ? 'image/png' : 'image/svg+xml')
       expect(await badge.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
       expect(await skins.getByRole('radio', { checked: true }).inputValue()).toBe(skin)
       expect(await settings.isVisible()).toBe(true)
@@ -235,7 +241,6 @@ test('settings skin applies immediately and keeps its aircraft cycle after reloa
       expect(await page.locator('#settings-form [name=diagnostics]').isChecked()).toBe(false)
       await chooseSkin(skin)
       await closeSettings()
-      expect(await page.locator('.brand img').getAttribute('src')).toBe(`/emblems/${skin}.svg`)
       await page.waitForFunction(skin => {
         const emblem = document.querySelector<HTMLImageElement>('h1 .skin-wings')
         return emblem?.naturalWidth && !emblem.hidden && emblem.src.endsWith(`/emblems/${skin}-wings.svg`)
