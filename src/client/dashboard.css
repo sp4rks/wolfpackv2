@@ -748,6 +748,11 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
   margin-bottom: 16px;
 }
 .brand span { display: flex; flex-direction: column; }
+.brand span[lang="ja"] { letter-spacing: normal; white-space: nowrap; }
+[data-skin="germany"] .brand span[lang="en"],
+[data-skin="japan"] .brand span[lang="en"],
+:root:not([data-skin="germany"]) .brand span[lang="de"],
+:root:not([data-skin="japan"]) .brand span[lang="ja"] { display: none; }
 .brand strong { color: var(--gold); font-weight: 700; }
 .brand img { width: 52.5px; height: 52.5px; }
 .sidebar-action {
@@ -973,7 +978,7 @@ body { display: grid; grid-template-columns: var(--sidebar-width, 120px) minmax(
     flex-direction: row;
     margin: 0 auto 0 0;
   }
-  .brand span { display: block; }
+  .brand span:where([lang="en"]) { display: block; }
   .sidebar-action {
     flex-direction: row;
     width: auto;
