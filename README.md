@@ -118,6 +118,13 @@ session identifiers, chat, locations, raw readings or invite keys are included.
 Failed batches are dropped. Turning this off discards pending counts and stops
 sending across open tabs. This setting is independent of sighting diagnostics.
 
+For rare failures, Wolf Pack also adds unsampled counts to a separate D1
+database. Only the UTC hour, Worker version, fixed failure category and total
+are stored. Client failures use the same anonymous diagnostics opt-in. An
+hourly task removes buckets after 14 days, even during quiet periods. Cloudflare
+may retain older versions in D1 recovery history. Dropped reports or failed
+writes can leave gaps.
+
 **Send sighting diagnostics** is off by default in **Settings**. Turning it on
 sends only target callout lines, their game sender, parse results and squad
 relay events to the Wolf Pack server logs (Cloudflare Workers Logs, kept for
@@ -127,3 +134,17 @@ one-way hash. Turning diagnostics off stops sending and discards anything
 buffered.
 
 [Contributing to Wolf Pack](CONTRIBUTING.md)
+
+### Checking rare failures
+
+The `FAILURES` binding uses `wolfpack-failures` and the [failure schema](scripts/failures.sql).
+Analytics Engine indexes each client counter by its name and each Worker outcome
+by operation and outcome joined with an underscore. To check unsampled totals
+by release for a specific category, run this query in the failures database.
+
+```sql
+SELECT datetime(hour_utc, 'unixepoch') AS hour, version, count
+FROM failures
+WHERE category = 'player_stats_provider_timeout'
+ORDER BY hour_utc DESC, version;
+```

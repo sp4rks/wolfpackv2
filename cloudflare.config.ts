@@ -1,4 +1,5 @@
-import { bindings, defineConfig, exports as workerExports } from "cf/config";
+import { bindings, defineConfig, triggers, exports as workerExports } from 'cf/config'
+
 import * as entrypoint from "./src/worker/index.ts" with { type: "cf-worker" };
 
 export default defineConfig({
@@ -10,7 +11,9 @@ export default defineConfig({
     workersDev: false,
     previewUrls: false,
     assets: { runWorkerFirst: ["/api/*"] },
+    triggers: [triggers.scheduled({ schedule: '0 * * * *' })],
     env: {
+      FAILURES: bindings.d1({ id: 'af3a6ef4-7b50-4f06-aa88-99f972984062', name: 'wolfpack-failures' }),
       ANALYTICS: bindings.analyticsEngineDataset({ name: 'wolfpack_analytics' }),
       VERSION: bindings.versionMetadata(),
       PLAYER_STATS_LIMIT: bindings.rateLimit({ namespace: "634105714", simple: { limit: 20, period: 60 } }),

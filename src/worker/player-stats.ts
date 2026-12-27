@@ -29,7 +29,7 @@ function unavailable(retryable: boolean): Response {
 }
 
 // Fetch only an exact public nickname after checking the caller and the shared rate limit.
-export async function playerStats(request: Request, env: Env, url: URL): Promise<Response> {
+export async function playerStats(request: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
   if (request.method !== "POST") return reply("Method not allowed", 405);
   if (request.headers.get("Origin") !== url.origin) return reply("Origin not allowed", 403);
   let name: string;
@@ -85,6 +85,6 @@ export async function playerStats(request: Request, env: Env, url: URL): Promise
 
     return unavailable(!(error instanceof SyntaxError))
   } finally {
-    recordOutcome(env, started, 'player_stats', outcome)
+    recordOutcome(env, ctx, started, 'player_stats', outcome)
   }
 }

@@ -1,3 +1,4 @@
+import { addFailures } from './failures.ts'
 import { boundedText } from './bounded-text.ts'
 import { healthMetrics } from '../shared/health.ts'
 import { record } from '../shared/protocol.ts'
@@ -42,13 +43,19 @@ export async function healthReport(request: Request, env: Env, url: URL): Promis
 
     if (!limit.success) return reply(429)
 
+    let failed = false
+
     for (const [key, count] of counters) {
-      const category = key.startsWith('stats_') ? 'client_stats' : key.startsWith('game_') ? 'client_game' : 'client_squad'
-
-      env.ANALYTICS.writeDataPoint({ indexes: [category], blobs: [key, env.VERSION.id], doubles: [count] })
+      try {
+        env.ANALYTICS.writeDataPoint({ indexes: [key], blobs: [key, env.VERSION.id], doubles: [count] })
+      } catch {
+        // A dropped sample must not prevent the remaining samples or the independent D1 totals.
+        failed = true
+      }
     }
+    await addFailures(env, counters)
 
-    return reply(204)
+    return reply(failed ? 503 : 204)
   } catch {
     return reply(503)
   }

@@ -1,3 +1,4 @@
+import { purgeFailures } from './failures.ts'
 import { recordOutcome } from './analytics.ts'
 import { healthReport } from './health.ts'
 import { diagnostics } from "./diagnostics.ts";
@@ -29,12 +30,17 @@ async function climbSpeed(request: Request, env: Env, url: URL): Promise<Respons
 }
 
 export default {
+  // Enforce retention independently of incoming traffic.
+  async scheduled(controller, env) {
+    await purgeFailures(env, controller.scheduledTime)
+  },
+
   // Route API requests and measure only validated squad upgrades, before any member joins.
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/api/health-metrics') return healthReport(request, env, url)
     if (url.pathname === "/api/diagnostics") return diagnostics(request, env, url);
-    if (url.pathname === "/api/player-stats") return playerStats(request, env, url);
+    if (url.pathname === '/api/player-stats') return playerStats(request, env, url, ctx)
     if (url.pathname === "/api/climb-speed") return climbSpeed(request, env, url);
     if (url.pathname === "/api/health" && request.method === "GET") return reply("ok", 200);
     if (url.pathname !== SOCKET_PATH) return reply("Not found", 404);
@@ -59,11 +65,11 @@ export default {
       })
       const outcome = response.status === 101 ? 'upgraded' : response.status === 503 ? 'room_full' : 'upgrade_error'
 
-      recordOutcome(env, started, 'squad_upgrade', outcome)
+      recordOutcome(env, ctx, started, 'squad_upgrade', outcome)
 
       return response
     } catch (error) {
-      recordOutcome(env, started, 'squad_upgrade', 'upgrade_error')
+      recordOutcome(env, ctx, started, 'squad_upgrade', 'upgrade_error')
       throw error
     }
   },

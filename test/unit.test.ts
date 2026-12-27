@@ -665,8 +665,14 @@ test('valid lookups emit one bounded outcome without request or player data', as
   const url = new URL('https://example.test/api/player-stats?private=opaque')
   const points: unknown[] = []
   let allowed = true
+  const totals: unknown[] = []
+  const ctx = { waitUntil: mock(() => {}) }
   const env = {
     VERSION: { id: 'release-1' },
+    FAILURES: {
+      prepare: () => ({ bind: (...values: unknown[]) => values }),
+      batch: async (rows: unknown[]) => totals.push(...rows),
+    },
     ANALYTICS: { writeDataPoint: (point: unknown) => points.push(point) },
     PLAYER_STATS_LIMIT: { limit: async () => ({ success: allowed }) },
   }
@@ -677,12 +683,17 @@ test('valid lookups emit one bounded outcome without request or player data', as
   const lookup = (name = 'TestPilot') => playerStats(new Request(url, {
     method: 'POST', headers: { Origin: url.origin, 'CF-Connecting-IP': '192.0.2.12' },
     body: JSON.stringify({ nickname: name }),
-  }), env as unknown as Env, url)
+  }), env as unknown as Env, url, ctx)
 
   // Check the entire payload so regressions cannot silently add identifying fields.
   const check = async (status: number, outcome: string, latency = 'lt_250ms') => {
     expect((await lookup()).status).toBe(status)
-    expect(points.splice(0)).toEqual([{ indexes: ['player_stats'], blobs: [outcome, 'release-1', latency] }])
+    const category = `player_stats_${outcome}`
+
+    expect(points.splice(0)).toEqual([{ indexes: [category], blobs: [outcome, 'release-1', latency] }])
+    expect(totals.splice(0)).toEqual(status === 200 ? [] : [[0, 'release-1', category, 1]])
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(status === 200 ? 0 : 1)
+    ctx.waitUntil.mockClear()
   }
 
   try {
@@ -767,7 +778,7 @@ test('squad metrics count validated upgrades without the invite or any room iden
   status = 0
   await expect(upgrade()).rejects.toThrow(key)
   expect(points).toEqual(['upgraded', 'room_full', 'upgrade_error'].map(outcome => ({
-    indexes: ['squad_upgrade'], blobs: [outcome, 'release-2', 'lt_250ms'],
+    indexes: [`squad_upgrade_${outcome}`], blobs: [outcome, 'release-2', 'lt_250ms'],
   })))
   env.ANALYTICS.writeDataPoint = () => { throw new Error('metrics unavailable') }
   status = 101
@@ -784,6 +795,7 @@ test('health metrics admit bounded counters only and keep request details out of
   const limit = mock(async () => ({ success: true }))
   const env = {
     VERSION: { id: 'release-3' },
+    FAILURES: { prepare: () => ({ bind: () => ({}) }), batch: async () => [] },
     ANALYTICS: { writeDataPoint: (point: unknown) => points.push(point) },
     HEALTH_LIMIT: { limit },
   }
@@ -829,9 +841,9 @@ test('health metrics admit bounded counters only and keep request details out of
   expect(accepted.headers.get('Cache-Control')).toBe('no-store')
   expect(limit).toHaveBeenCalledWith({ key: '192.0.2.45' })
   expect(points.splice(0)).toEqual([
-    { indexes: ['client_stats'], blobs: ['stats_attempt', 'release-3'], doubles: [1] },
-    { indexes: ['client_game'], blobs: ['game_live', 'release-3'], doubles: [1000] },
-    { indexes: ['client_squad'], blobs: ['squad_joined', 'release-3'], doubles: [2] },
+    { indexes: ['stats_attempt'], blobs: ['stats_attempt', 'release-3'], doubles: [1] },
+    { indexes: ['game_live'], blobs: ['game_live', 'release-3'], doubles: [1000] },
+    { indexes: ['squad_joined'], blobs: ['squad_joined', 'release-3'], doubles: [2] },
   ])
   const full = Object.fromEntries(healthMetrics.slice(0, 32).map(key => [key, 1]))
 
