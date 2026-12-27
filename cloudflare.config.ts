@@ -11,6 +11,8 @@ export default defineConfig({
     previewUrls: false,
     assets: { runWorkerFirst: ["/api/*"] },
     env: {
+      ANALYTICS: bindings.analyticsEngineDataset({ name: 'wolfpack_analytics' }),
+      VERSION: bindings.versionMetadata(),
       PLAYER_STATS_LIMIT: bindings.rateLimit({ namespace: "634105714", simple: { limit: 20, period: 60 } }),
       DIAGNOSTICS_LIMIT: bindings.rateLimit({ namespace: "634105715", simple: { limit: 30, period: 60 } }),
       REFERENCE: bindings.d1({ id: "366ef216-0345-47c0-a432-561f2c40e7a8", name: "wolfpack-reference" }),
@@ -22,7 +24,8 @@ export default defineConfig({
     observability: {
       enabled: true,
       logs: { enabled: true, invocationLogs: false },
-      traces: { enabled: true, headSamplingRate: 0.01 },
+      // Automatic fetch spans would include the nickname in the provider URL.
+      traces: { enabled: false },
     },
   },
 });

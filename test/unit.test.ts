@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 
 import { matchMap } from '../src/client/map-recognition.ts'
 import { normalizeTelemetry, readTelemetry } from "../src/client/telemetry.ts";
@@ -658,6 +658,120 @@ test("player stats endpoint forwards only a bounded nickname and honors provider
     expect((await playerStats(request('{"nickname":"Ace_1"}'), limited, url)).status).toBe(429);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('valid lookups emit one bounded outcome without request or player data', async () => {
+  const { playerStats } = await import('../src/worker/player-stats.ts')
+  const url = new URL('https://example.test/api/player-stats?private=opaque')
+  const points: unknown[] = []
+  let allowed = true
+  const env = {
+    VERSION: { id: 'release-1' },
+    ANALYTICS: { writeDataPoint: (point: unknown) => points.push(point) },
+    PLAYER_STATS_LIMIT: { limit: async () => ({ success: allowed }) },
+  }
+  const originalFetch = globalThis.fetch
+  const now = spyOn(Date, 'now').mockReturnValue(1000)
+
+  // Exercise the real lookup handler with a synthetic client and no provider traffic.
+  const lookup = (name = 'TestPilot') => playerStats(new Request(url, {
+    method: 'POST', headers: { Origin: url.origin, 'CF-Connecting-IP': '192.0.2.12' },
+    body: JSON.stringify({ nickname: name }),
+  }), env as unknown as Env, url)
+
+  // Check the entire payload so regressions cannot silently add identifying fields.
+  const check = async (status: number, outcome: string, latency = 'lt_250ms') => {
+    expect((await lookup()).status).toBe(status)
+    expect(points.splice(0)).toEqual([{ indexes: ['player_stats'], blobs: [outcome, 'release-1', latency] }])
+  }
+
+  try {
+    globalThis.fetch = (async () => Response.json({ stats: { nick: 'TestPilot', r: { mission: 1 } } })) as typeof fetch
+    expect((await lookup('..')).status).toBe(400)
+    expect(points).toHaveLength(0)
+    await check(200, 'success')
+    globalThis.fetch = (async () => Response.json({
+      stats: { nick: 'TestPilot', a: { mission: 0 }, r: { mission: 0 }, s: { mission: 0 } },
+    })) as typeof fetch
+    await check(200, 'zero_battles')
+    globalThis.fetch = (async () => Response.json({ stats: { nick: 'TestPilot', r: { mission: 0 } } })) as typeof fetch
+    await check(503, 'unknown_profile')
+    globalThis.fetch = (async () => new Response('malformed')) as typeof fetch
+    await check(503, 'invalid_response')
+    globalThis.fetch = (async () => { throw new Error('provider URL with TestPilot') }) as typeof fetch
+    await check(503, 'network_error')
+    const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort())
+
+    try {
+      await check(503, 'provider_timeout')
+    } finally {
+      timeout.mockRestore()
+    }
+
+    for (const [status, outcome, ms, bucket] of [
+      [429, 'provider_429', 250, 'lt_1s'], [404, 'provider_unavailable', 1000, 'lt_3s'],
+      [502, 'provider_5xx', 3000, 'gte_3s'], [408, 'provider_timeout', 50, 'lt_250ms'],
+    ] as const) {
+      now.mockReturnValue(1000)
+      globalThis.fetch = (async () => {
+        now.mockReturnValue(1000 + ms)
+
+        return new Response(null, { status })
+      }) as typeof fetch
+      await check(status === 429 ? 429 : 503, outcome, bucket)
+    }
+
+    allowed = false
+    await check(429, 'local_429')
+    env.PLAYER_STATS_LIMIT.limit = async () => { throw new Error('192.0.2.12') }
+    await check(503, 'limiter_error')
+    env.ANALYTICS.writeDataPoint = () => { throw new Error('metrics unavailable') }
+    env.PLAYER_STATS_LIMIT.limit = async () => ({ success: true })
+    globalThis.fetch = (async () => Response.json({ stats: { nick: 'TestPilot', r: { mission: 3 } } })) as typeof fetch
+    expect((await lookup()).status).toBe(200)
+  } finally {
+    globalThis.fetch = originalFetch
+    now.mockRestore()
+  }
+})
+
+test('squad metrics count validated upgrades without the invite or any room identifiers', async () => {
+  // Bun lacks the Worker runtime base class. This request stops at the room fetch boundary.
+  mock.module('cloudflare:workers', () => ({ DurableObject: class {} }))
+  const { default: worker } = await import('../src/worker/index.ts')
+  const { SOCKET_PROTOCOL } = await import('../src/shared/protocol.ts')
+  const points: unknown[] = []
+  const origin = 'https://example.test'
+  const key = createRoomKey()
+  let status = 101
+  const env = {
+    VERSION: { id: 'release-2' },
+    ANALYTICS: { writeDataPoint: (point: unknown) => points.push(point) },
+    SQUADS: { getByName: () => ({ fetch: async () => {
+      if (!status) throw new Error(key)
+
+      return { status }
+    } }) },
+  }
+
+  // Use a new request each time, as clients must for a WebSocket handshake.
+  const upgrade = (invite = key) => worker.fetch(new Request(origin + '/api/squad', {
+    headers: { Origin: origin, Upgrade: 'websocket', 'Sec-WebSocket-Protocol': `${SOCKET_PROTOCOL}, room.${invite}` },
+  }), env as unknown as Env)
+
+  expect((await upgrade('bad')).status).toBe(400)
+  expect(points).toHaveLength(0)
+  expect((await upgrade()).status).toBe(101)
+  status = 503
+  expect((await upgrade()).status).toBe(503)
+  status = 0
+  await expect(upgrade()).rejects.toThrow(key)
+  expect(points).toEqual(['upgraded', 'room_full', 'upgrade_error'].map(outcome => ({
+    indexes: ['squad_upgrade'], blobs: [outcome, 'release-2', 'lt_250ms'],
+  })))
+  env.ANALYTICS.writeDataPoint = () => { throw new Error('metrics unavailable') }
+  status = 101
+  expect((await upgrade()).status).toBe(101)
+})
 
 test("diagnostics validator and endpoint accept sanitized batches and reject invalid or oversize ones", async () => {
   const session = "123e4567-e89b-42d3-a456-426614174000";

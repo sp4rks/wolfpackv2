@@ -1,3 +1,5 @@
+import type { LookupOutcome } from './analytics.ts'
+import { recordOutcome } from './analytics.ts'
 import { nickname, publicStats } from "../shared/player-stats.ts";
 
 async function boundedText(stream: ReadableStream<Uint8Array> | null, max: number): Promise<string> {
@@ -37,16 +39,52 @@ export async function playerStats(request: Request, env: Env, url: URL): Promise
     name = (body as { nickname: string }).nickname;
     if (nickname(name) !== name) return reply("Invalid nickname", 400);
   } catch { return reply("Invalid request", 400); }
+  const started = Date.now()
+  let outcome: LookupOutcome = 'limiter_error'
+  let signal: AbortSignal | undefined
+
   try {
-    const limit = await env.PLAYER_STATS_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "local" });
-    if (!limit.success) return reply("Lookup rate limited", 429);
-    // Workers accepts "manual", not "error"; reject every redirect below.
-    const response = await fetch(`https://www.thunderskill.com/en/stat/${encodeURIComponent(name)}/export/json`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(5000) });
-    if (response.status === 429) return reply('Lookup rate limited', 429)
-    if (!response.ok) return unavailable(response.status === 408 || response.status >= 500)
+    const limit = await env.PLAYER_STATS_LIMIT.limit({ key: request.headers.get('CF-Connecting-IP') ?? 'local' })
+
+    if (!limit.success) {
+      outcome = 'local_429'
+
+      return reply('Lookup rate limited', 429)
+    }
+    // Workers accepts "manual", not "error". Reject every redirect below.
+    signal = AbortSignal.timeout(5000)
+    const response = await fetch(`https://www.thunderskill.com/en/stat/${encodeURIComponent(name)}/export/json`, {
+      method: 'GET', redirect: 'manual', signal,
+    })
+
+    if (response.status === 429) {
+      outcome = 'provider_429'
+
+      return reply('Lookup rate limited', 429)
+    }
+    if (!response.ok) {
+      outcome = response.status === 408 ? 'provider_timeout'
+        : response.status >= 500 ? 'provider_5xx' : 'provider_unavailable'
+
+      return unavailable(response.status === 408 || response.status >= 500)
+    }
     const parsed = publicStats(JSON.parse(await boundedText(response.body, 256_000)), name)
 
-    if (!parsed) return unavailable(false)
-    return Response.json(parsed, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) { return unavailable(!(error instanceof SyntaxError)) }
+    if (!parsed) {
+      outcome = 'unknown_profile'
+
+      return unavailable(false)
+    }
+    outcome = parsed.modes.length ? 'success' : 'zero_battles'
+
+    return Response.json(parsed, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    if (signal) {
+      outcome = signal.aborted ? 'provider_timeout' : error instanceof SyntaxError ? 'invalid_response' : 'network_error'
+    }
+
+    return unavailable(!(error instanceof SyntaxError))
+  } finally {
+    recordOutcome(env, started, 'player_stats', outcome)
+  }
 }

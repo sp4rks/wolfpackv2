@@ -1,3 +1,4 @@
+import { recordOutcome } from './analytics.ts'
 import { diagnostics } from "./diagnostics.ts";
 import { playerStats } from "./player-stats.ts";
 import { climbEstimate, climbReference } from "./aircraft-reference.ts";
@@ -27,7 +28,8 @@ async function climbSpeed(request: Request, env: Env, url: URL): Promise<Respons
 }
 
 export default {
-  fetch(request, env): Response | Promise<Response> {
+  // Route API requests and measure only validated squad upgrades, before any member joins.
+  async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/api/diagnostics") return diagnostics(request, env, url);
     if (url.pathname === "/api/player-stats") return playerStats(request, env, url);
@@ -47,8 +49,20 @@ export default {
       return reply("Valid squad invite required", 400);
     }
 
-    return env.SQUADS.getByName(roomKey).fetch(new URL(SOCKET_PATH, url.origin).href, {
-      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": SOCKET_PROTOCOL },
-    });
+    const started = Date.now()
+
+    try {
+      const response = await env.SQUADS.getByName(roomKey).fetch(new URL(SOCKET_PATH, url.origin).href, {
+        headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': SOCKET_PROTOCOL },
+      })
+      const outcome = response.status === 101 ? 'upgraded' : response.status === 503 ? 'room_full' : 'upgrade_error'
+
+      recordOutcome(env, started, 'squad_upgrade', outcome)
+
+      return response
+    } catch (error) {
+      recordOutcome(env, started, 'squad_upgrade', 'upgrade_error')
+      throw error
+    }
   },
 } satisfies ExportedHandler<Env>;

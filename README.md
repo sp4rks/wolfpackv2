@@ -98,6 +98,13 @@ If Wolf Pack can’t read or save your preferences, a warning appears and
 instrument sharing, player lookups and diagnostics turn off. Your local readings
 still work. Allow browser storage or free up space, then save your choices again.
 
+The server automatically counts valid public stats lookups and squad WebSocket
+upgrade attempts. Cloudflare Analytics Engine keeps each timestamped operation,
+outcome, Worker version and response time range for three months. These metrics
+exclude names, IP addresses, invite keys, room and session IDs, chat, URLs,
+positions and raw error messages. They require no extra browser requests.
+Automatic request logs and tracing are disabled.
+
 **Send sighting diagnostics** is off by default in **Settings**. Turning it on
 sends only target callout lines, their game sender, parse results and squad
 relay events to the Wolf Pack server logs (Cloudflare Workers Logs, kept for
