@@ -1,9 +1,10 @@
 import type { PublicStats } from '../shared/player-stats.ts'
 import { nickname } from '../shared/player-stats.ts'
 import { spectrum } from './colour.ts'
+import { countHealth } from './health.ts'
 
 export type StatsState = 'pending' | 'unavailable' | PublicStats
-type Lookup = { name: string; state: StatsState; readyAt: number; attempts: number }
+type Lookup = { name: string; state: StatsState; queuedAt: number; readyAt: number; attempts: number }
 
 // Leave headroom under the Worker's 20 requests per minute. Other tabs and pilots may share its IP limit.
 const intervalMs = 3250
@@ -23,6 +24,13 @@ export function statsLookup(onChange: () => void) {
     let result: PublicStats | undefined
     let retryable = true
 
+    countHealth('stats_attempt')
+    if (entry.attempts) countHealth('stats_retry')
+    else {
+      const wait = performance.now() - entry.queuedAt
+
+      countHealth(wait < 5000 ? 'stats_wait_lt_5s' : wait < 30_000 ? 'stats_wait_lt_30s' : 'stats_wait_gte_30s')
+    }
     active = controller
     nextStart = performance.now() + intervalMs
     entry.attempts++
@@ -39,8 +47,10 @@ export function statsLookup(onChange: () => void) {
       })
 
       if (active !== controller) return
-      if (response.status === 429) nextStart = performance.now() + cooldownMs
-      else if (response.ok) {
+      if (response.status === 429) {
+        countHealth('stats_cooldown')
+        nextStart = performance.now() + cooldownMs
+      } else if (response.ok) {
         const profile = await response.json() as PublicStats
 
         if (Array.isArray(profile?.modes)) result = profile
@@ -50,6 +60,10 @@ export function statsLookup(onChange: () => void) {
     } catch { /* A network failure or timeout can recover. */ }
     if (active !== controller) return
     active = undefined
+    if (!result) countHealth('stats_failed')
+    else if (!result.modes.length) countHealth('stats_zero')
+    else if (result.modes.some(mode => mode?.airKd == null || mode?.killsPerBattle == null)) countHealth('stats_partial')
+    else countHealth('stats_success')
     entry.state = result ?? 'unavailable'
     entry.readyAt = result || !retryable ? Infinity : performance.now() + cooldownMs
     onChange()
@@ -86,13 +100,27 @@ export function statsLookup(onChange: () => void) {
     add(player: string) {
       const name = nickname(player)
 
-      if (!name) return
-      const key = name.toLowerCase()
-      const entry = entries.get(key) ?? { name, state: 'pending', readyAt: 0, attempts: 0 }
+      if (!name) {
+        countHealth('stats_invalid')
 
+        return
+      }
+      const key = name.toLowerCase()
+      const existing = entries.get(key)
+      const entry = existing ?? { name, state: 'pending', queuedAt: performance.now(), readyAt: 0, attempts: 0 }
+
+      if (!existing) countHealth('stats_queued')
+      else if (existing.state === 'pending') countHealth('stats_pending')
+      else if (existing.state === 'unavailable') countHealth('stats_unavailable')
+      else countHealth('stats_cached')
       entries.delete(key)
       entries.set(key, entry)
-      if (entries.size > 100) entries.delete(entries.keys().next().value!)
+      if (entries.size > 100) {
+        const oldest = entries.keys().next().value!
+
+        if (entries.get(oldest)?.attempts === 0) countHealth('stats_dropped')
+        entries.delete(oldest)
+      }
       request(entry)
     },
     // A selection can promote an eligible local call, never enqueue a squad-only or pre-opt-in name.
@@ -106,6 +134,11 @@ export function statsLookup(onChange: () => void) {
     },
     // Forget names and cancel queued work without resetting the request budget.
     clear() {
+      if (active) countHealth('stats_cancelled')
+
+      for (const entry of entries.values()) {
+        if (!entry.attempts) countHealth('stats_dropped')
+      }
       active?.abort()
       active = undefined
       selected = undefined

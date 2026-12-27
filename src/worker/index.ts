@@ -1,4 +1,5 @@
 import { recordOutcome } from './analytics.ts'
+import { healthReport } from './health.ts'
 import { diagnostics } from "./diagnostics.ts";
 import { playerStats } from "./player-stats.ts";
 import { climbEstimate, climbReference } from "./aircraft-reference.ts";
@@ -31,6 +32,7 @@ export default {
   // Route API requests and measure only validated squad upgrades, before any member joins.
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/api/health-metrics') return healthReport(request, env, url)
     if (url.pathname === "/api/diagnostics") return diagnostics(request, env, url);
     if (url.pathname === "/api/player-stats") return playerStats(request, env, url);
     if (url.pathname === "/api/climb-speed") return climbSpeed(request, env, url);

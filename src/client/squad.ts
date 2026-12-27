@@ -2,6 +2,7 @@ import type { ClientMessage, RoomSighting, ServerMessage, Telemetry } from '../s
 import {
   createRoomKey, displayName, isRoomKey, roomSighting, SAMPLE_LIFETIME_MS, SOCKET_PATH, SOCKET_PROTOCOL,
 } from '../shared/protocol.ts'
+import { countHealth } from './health.ts'
 
 export type SquadStatus = "connecting" | "joined" | "disconnected";
 
@@ -106,9 +107,24 @@ export function connectSquad(options: {
       // Untimed legacy frames cannot establish freshness. Clears and membership updates still work.
       const at = message.observedAt
 
-      if (serverNow === undefined || at === undefined || !Number.isSafeInteger(at) || clockExpired()) return
+      if (serverNow === undefined || at === undefined) {
+        countHealth('squad_missing_time')
+
+        return
+      }
+      if (!Number.isSafeInteger(at) || clockExpired()) {
+        countHealth('squad_invalid_time')
+
+        return
+      }
       ageMs = Math.ceil(serverNow + elapsed - at)
-      if (ageMs < 0 || ageMs >= SAMPLE_LIFETIME_MS) return
+      if (ageMs < 0 || ageMs >= SAMPLE_LIFETIME_MS) {
+        countHealth(ageMs < 0 ? 'squad_invalid_time' : 'squad_stale')
+
+        return
+      }
+      // Includes the age at send time and the handshake uncertainty, not just network transit.
+      countHealth(ageMs < 1000 ? 'squad_age_lt_1s' : ageMs < 3000 ? 'squad_age_lt_3s' : 'squad_age_gte_3s')
     }
     options.onMessage(message, ageMs)
   })

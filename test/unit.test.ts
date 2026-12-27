@@ -1,5 +1,6 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
 
+import { healthMetrics } from '../src/shared/health.ts'
 import { matchMap } from '../src/client/map-recognition.ts'
 import { normalizeTelemetry, readTelemetry } from "../src/client/telemetry.ts";
 import { createRoomKey, isRoomKey, parseClientMessage, roomSighting } from "../src/shared/protocol.ts";
@@ -771,6 +772,82 @@ test('squad metrics count validated upgrades without the invite or any room iden
   env.ANALYTICS.writeDataPoint = () => { throw new Error('metrics unavailable') }
   status = 101
   expect((await upgrade()).status).toBe(101)
+})
+
+test('health metrics admit bounded counters only and keep request details out of Analytics Engine', async () => {
+  // Load the public router in Bun without instantiating a real Durable Object.
+  mock.module('cloudflare:workers', () => ({ DurableObject: class {} }))
+  const { default: worker } = await import('../src/worker/index.ts')
+  const origin = 'https://example.test'
+  const url = origin + '/api/health-metrics'
+  const points: unknown[] = []
+  const limit = mock(async () => ({ success: true }))
+  const env = {
+    VERSION: { id: 'release-3' },
+    ANALYTICS: { writeDataPoint: (point: unknown) => points.push(point) },
+    HEALTH_LIMIT: { limit },
+  }
+  const headers = {
+    Origin: origin, 'Content-Type': 'application/json; charset=utf-8', 'CF-Connecting-IP': '192.0.2.45',
+    Cookie: 'session=private', 'Sec-WebSocket-Protocol': 'room.secret',
+  }
+  const valid = JSON.stringify({ stats_attempt: 1, game_live: 1000, squad_joined: 2 })
+
+  // Include sensitive headers so the exact payload assertions cover accidental request enrichment.
+  const submit = (body: BodyInit, overrides: Record<string, string> = {}) => worker.fetch(
+    new Request(url, { method: 'POST', headers: { ...headers, ...overrides }, body }), env as unknown as Env,
+  )
+
+  expect((await worker.fetch(new Request(url), env as unknown as Env)).status).toBe(405)
+  expect((await submit(valid, { Origin: 'https://other.test' })).status).toBe(403)
+  expect((await submit(valid, { 'Content-Type': 'application/jsonx' })).status).toBe(400)
+  expect((await submit(valid, { 'Content-Length': '4097' })).status).toBe(400)
+  const oversized = new ReadableStream({
+    // This would be valid JSON without the byte limit. Exceed it in a second chunk with no Content-Length.
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(valid))
+      controller.enqueue(new TextEncoder().encode(' '.repeat(4096)))
+      controller.close()
+    },
+  })
+
+  expect((await submit(oversized)).status).toBe(400)
+
+  for (const body of [
+    '', '{', 'null', '[]', '{}', '1', '{"stats_attempt":1,"player":"TestPilot"}', '{"__proto__":1}',
+    '{"stats_attempt":1,"stats_unknown":2}', '{"game_live":1,"room":2}', '{"squad_joined":1,"release":1}',
+    JSON.stringify(Object.fromEntries(healthMetrics.slice(0, 33).map(key => [key, 1]))),
+    ...[0, -1, 1.5, 1001, null, '1', true, [], {}].map(count => JSON.stringify({ stats_attempt: 1, game_live: count })),
+  ]) {
+    expect((await submit(body)).status).toBe(400)
+  }
+  expect(limit).not.toHaveBeenCalled()
+  expect(points).toHaveLength(0)
+  const accepted = await submit(valid)
+
+  expect(accepted.status).toBe(204)
+  expect(accepted.headers.get('Cache-Control')).toBe('no-store')
+  expect(limit).toHaveBeenCalledWith({ key: '192.0.2.45' })
+  expect(points.splice(0)).toEqual([
+    { indexes: ['client_stats'], blobs: ['stats_attempt', 'release-3'], doubles: [1] },
+    { indexes: ['client_game'], blobs: ['game_live', 'release-3'], doubles: [1000] },
+    { indexes: ['client_squad'], blobs: ['squad_joined', 'release-3'], doubles: [2] },
+  ])
+  const full = Object.fromEntries(healthMetrics.slice(0, 32).map(key => [key, 1]))
+
+  expect((await submit(JSON.stringify(full))).status).toBe(204)
+  expect(points.splice(0)).toHaveLength(32)
+  limit.mockResolvedValueOnce({ success: false })
+  expect((await submit(valid)).status).toBe(429)
+  limit.mockRejectedValueOnce(new Error('limiter unavailable'))
+  expect((await submit(valid)).status).toBe(503)
+  expect(points).toHaveLength(0)
+  env.ANALYTICS.writeDataPoint = () => { throw new Error('metrics unavailable') }
+  const failed = await submit(valid)
+
+  expect(failed.status).toBe(503)
+  expect(await failed.text()).toBe('')
+  expect((await worker.fetch(new Request(origin + '/api/health'), env as unknown as Env)).status).toBe(200)
 })
 
 test("diagnostics validator and endpoint accept sanitized batches and reject invalid or oversize ones", async () => {

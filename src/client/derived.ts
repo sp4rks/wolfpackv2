@@ -5,9 +5,18 @@ export type Skin = typeof skins[number];
 export type Preferences = {
   player: string; squad: string; speed: "kmh" | "mph" | "kn";
   altitude: "m" | "ft"; distance: "km" | "mi" | "ft" | "yd" | "nm";
-  climb: "ms" | "ftmin"; temp: "c" | "f"; shareInstruments: boolean; playerStats: boolean; diagnostics: boolean; skin: Skin;
+  climb: 'ms' | 'ftmin'
+  temp: 'c' | 'f'
+  shareInstruments: boolean
+  playerStats: boolean
+  diagnostics: boolean
+  health: boolean
+  skin: Skin
 };
-export const defaults: Preferences = { player: "You", squad: "Wolf Pack", speed: "kmh", altitude: "m", distance: "km", climb: "ms", temp: "c", shareInstruments: true, playerStats: true, diagnostics: false, skin: "default" };
+export const defaults: Preferences = {
+  player: 'You', squad: 'Wolf Pack', speed: 'kmh', altitude: 'm', distance: 'km', climb: 'ms', temp: 'c',
+  shareInstruments: true, playerStats: true, diagnostics: false, health: false, skin: 'default',
+}
 export const choices = { speed: ["kmh", "mph", "kn"], altitude: ["m", "ft"], distance: ["km", "mi", "ft", "yd", "nm"], climb: ["ms", "ftmin"], temp: ["c", "f"], skin: skins } as const;
 export function preferences(value: unknown): Preferences {
   const result = { ...defaults };
@@ -19,6 +28,7 @@ export function preferences(value: unknown): Preferences {
   }
   if (typeof data.playerStats === "boolean") result.playerStats = data.playerStats;
   if (typeof data.diagnostics === "boolean") result.diagnostics = data.diagnostics;
+  if (typeof data.health === 'boolean') result.health = data.health
   if (typeof data.shareInstruments === "boolean") result.shareInstruments = data.shareInstruments;
   return result;
 }

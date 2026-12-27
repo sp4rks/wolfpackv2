@@ -6,6 +6,7 @@ import { createRoomKey, displayName, isRoomKey, SAMPLE_LIFETIME_MS } from "../sh
 import type { Member, ServerMessage, Telemetry } from "../shared/protocol.ts";
 import { connectSquad, inviteKey, inviteUrl } from "./squad.ts";
 import type { FeedUpdate } from './telemetry.ts'
+import { countHealth, setHealthEnabled } from './health.ts'
 import { GAME_ORIGIN, watchTelemetry } from './telemetry.ts'
 import { killIdentity, watchHud } from "./hud.ts";
 import { contactCrop, watchMap } from "./map.ts";
@@ -27,7 +28,7 @@ const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;"
 const storageKey = "wolfpack-v2-preferences";
 const storageStateKey = storageKey + '-state'
 const storageReserveKey = storageKey + '-reserve'
-const sharingOff = { playerStats: false, shareInstruments: false, diagnostics: false }
+const sharingOff = { playerStats: false, shareInstruments: false, diagnostics: false, health: false }
 const sharingKeys = Object.keys(sharingOff) as (keyof typeof sharingOff)[]
 let sessionOnly = false
 let unsaved: Partial<Preferences> = {}
@@ -202,6 +203,7 @@ const lookup = climbSpeedLookup(() => { renderInstruments(); renderSquad(); });
 const diagnostics = sightingDiagnostics();
 const altitudeDrops = altitudeDropTracker();
 diagnostics.setEnabled(prefs.diagnostics); diagnostics.setPlayer(prefs.player);
+setHealthEnabled(prefs.health)
 function arrow(heading: number | null | undefined): string {
   if (heading == null || !Number.isFinite(heading)) return "";
   const angle = (heading % 360 + 360) % 360;
@@ -402,6 +404,7 @@ function roomMessage(message: ServerMessage, ageMs: number): void {
     const report = { ...s, key, receivedAt: Date.now() - ageMs }
     const previous = roomReports.get(key)
 
+    if (!localReports.has(key)) countHealth('stats_squad_only')
     diagnostics.record({ type: 'room-sighting', ...s })
     // Different pilots can observe calls in a different order from the relay. Preserve the newest call.
     if (previous && previous.receivedAt > report.receivedAt) roomReports.set(key, mergedReport(report, previous))
@@ -610,9 +613,20 @@ function clearMap(message: string): void {
   clearContacts();
   text("#map-status", message); visible("#map-status", true);
 }
+type MapHealth = 'game_map_ready' | 'game_map_unknown' | 'game_map_error' | 'game_map_offline' | 'game_map_stale'
+let mapHealth: MapHealth | undefined
+
+// Repeated failed downloads and offline polls are one incident until the map state changes.
+function observeMap(status: MapHealth): void {
+  if (!prefs.health || status === mapHealth) return
+  mapHealth = status
+  countHealth(status)
+}
+
 mapImage.addEventListener("load", () => {
   if (!stopMap || mapGeneration === null || !mapImage.complete || !mapImage.naturalWidth) return
   recognizedMapName = mapImage.crossOrigin === 'anonymous' ? recognizeMap(mapImage) : null
+  observeMap(suppliedMapName || recognizedMapName ? 'game_map_ready' : 'game_map_unknown')
   text('#map-name', suppliedMapName ?? recognizedMapName ?? '')
   mapImage.hidden = false; visible("#map-status", false);
   renderContacts();
@@ -625,6 +639,7 @@ mapImage.addEventListener("error", () => {
 
     return
   }
+  observeMap('game_map_error')
   mapImage.hidden = true; mapImage.removeAttribute("src");
   text("#map-name", ""); text("#map-area", "");
   clearContacts();
@@ -684,11 +699,13 @@ function leaveSquad(): void {
 }
 
 // Retry a transient loss once per explicit join. A new connection, leave or forgotten room cancels the pending retry.
-function joinRequested(retry = false): void {
+function joinRequested(attempt: 'squad_join' | 'squad_rejoin' | 'squad_auto_retry'): void {
   if (!requestedRoom || squad) return
   if (inviteChanged()) return leaveSquad()
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   const key = requestedRoom, token = ++generation;
+
+  countHealth(attempt)
   diagnostics.setRoom(key);
   visible('#forget', false)
   try {
@@ -699,6 +716,7 @@ function joinRequested(retry = false): void {
       onStatus(status, closeCode) {
         if (token !== generation) return
         if (inviteChanged()) return leaveSquad()
+        if (status === 'disconnected') countHealth(selfId ? 'squad_disconnected' : 'squad_join_failed')
         if (status === 'connecting') {
           diagnostics.record({ type: 'status', squad: 'connecting' })
           connection('squad', 'pending', 'Connecting')
@@ -706,6 +724,7 @@ function joinRequested(retry = false): void {
           leave.disabled = false
           text('#squad-status', 'Connecting to squad…')
         } else if (status === 'joined') {
+          countHealth('squad_joined')
           diagnostics.record({ type: 'status', squad: 'joined' })
           saveSavedRoom(key)
           connection('squad', 'connected', 'Connected')
@@ -715,12 +734,13 @@ function joinRequested(retry = false): void {
           visible('#copy-invite', true)
           enter.textContent = 'Rejoin squad'
           text('#squad-status', 'Connected. Share the private invite only with squadmates.')
-        } else if (!retry && selfId && closeCode !== undefined && [1006, 1011, 1012, 1013, 4000].includes(closeCode)) {
+        } else if (attempt !== 'squad_auto_retry' && selfId && closeCode !== undefined &&
+          [1006, 1011, 1012, 1013, 4000].includes(closeCode)) {
           disconnect('Squad disconnected. Retrying in one second…')
           const pending = generation
 
           setTimeout(() => {
-            if (generation === pending && requestedRoom === key) joinRequested(true)
+            if (generation === pending && requestedRoom === key) joinRequested('squad_auto_retry')
           }, 1000)
         } else disconnect('Squad disconnected. Select Rejoin squad to retry.')
       },
@@ -735,7 +755,10 @@ function joinRequested(retry = false): void {
         }
       },
     })
-  } catch { disconnect("Could not connect. Check the player name and invite, then retry."); }
+  } catch {
+    countHealth('squad_join_failed')
+    disconnect('Could not connect. Check the player name and invite, then retry.')
+  }
 }
 enter.addEventListener("click", () => {
   const key = inviteKey()
@@ -745,11 +768,17 @@ enter.addEventListener("click", () => {
   if (key === null) return updateInviteAction()
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   $("#open-squad span").textContent = "Squad";
-  requestedRoom = key ?? requestedRoom ?? savedRoom ?? createRoomKey()
+  const room = key ?? requestedRoom ?? savedRoom ?? createRoomKey()
+  const rejoin = room === requestedRoom || room === savedRoom
+
+  requestedRoom = room
   enter.textContent = "Rejoin squad";
-  joinRequested();
+  joinRequested(rejoin ? 'squad_rejoin' : 'squad_join')
 });
-leave.addEventListener('click', leaveSquad)
+leave.addEventListener('click', () => {
+  if (selfId) countHealth('squad_left')
+  leaveSquad()
+})
 forget.addEventListener("click", () => {
   const forgotten = savedRoom;
   clearSavedRoom(); requestedRoom = null; visible("#reconnect", false); diagnostics.setRoom(null); leave.disabled = true;
@@ -775,7 +804,8 @@ function startChat(): void {
       let relayed = false, reason: string | undefined;
       if (report) {
         reportsChanged = true;
-        if (prefs.playerStats) profiles.add(report.player);
+        if (prefs.playerStats) profiles.add(report.player)
+        else countHealth('stats_disabled')
         addReport(localReports, report);
         const { player, aircraft, grid, altitudeM, reporter } = report;
         if (!update.relayFresh) reason = "not-relay-fresh";
@@ -789,6 +819,24 @@ function startChat(): void {
   });
 }
 
+let gameState: FeedUpdate['status'] | 'stale' | undefined
+let interruptionAt: number | undefined
+
+// Measure each feed transition once. Waiting outside a flight is normal, not a connection failure.
+function observeGame(status: FeedUpdate['status'] | 'stale'): void {
+  if (!prefs.health || gameState === status) return
+  gameState = status
+  countHealth(`game_${status}`)
+  if (status === 'unreachable' || status === 'stale') interruptionAt ??= performance.now()
+  if (interruptionAt !== undefined && (status === 'live' || status === 'waiting')) {
+    const elapsed = performance.now() - interruptionAt
+
+    countHealth(elapsed < 10_000 ? 'game_recovered_lt_10s'
+      : elapsed < 60_000 ? 'game_recovered_lt_60s' : 'game_recovered_gte_60s')
+    interruptionAt = undefined
+  }
+}
+
 // Start the independent local feeds even if no map or squad is available.
 function startGame(): void {
   connection("game", "pending", "Connecting");
@@ -796,7 +844,9 @@ function startGame(): void {
   text("#map-status", "Connecting to the local game map…");
   startChat()
   // Date a reading from its oldest possible value, even if the paired request completed later.
-  function updateInstruments(update: FeedUpdate): void {
+  function updateInstruments(update: FeedUpdate, reset = false): void {
+    if (!reset) observeGame(update.status)
+    if (update.sample?.aircraft === null && own?.aircraft !== null) countHealth('game_aircraft_missing')
     if (!update.sample || own?.aircraft !== update.sample.aircraft) histories = emptyHistories()
     own = update.sample
     if (own) addHistory(histories, own)
@@ -825,7 +875,7 @@ function startGame(): void {
   // Neither pending replies nor the last displayed readings belong to the next map.
   function resetMapFeeds(): void {
     stopFeed?.()
-    updateInstruments({ status: 'waiting', sample: null })
+    updateInstruments({ status: 'waiting', sample: null }, true)
     stopFeed = watchTelemetry(updateInstruments, false)
     clearReports()
     startChat()
@@ -834,6 +884,8 @@ function startGame(): void {
   stopFeed = watchTelemetry(updateInstruments)
   stopMap = watchMap(update => {
     if (update.status !== "ready") {
+      if (update.status === 'unreachable') observeMap('game_map_offline')
+      else mapHealth = undefined
       if (update.status === 'invalid' && knownMap !== 'invalid') {
         if (knownMap !== null) resetMapFeeds()
         knownMap = 'invalid'
@@ -853,6 +905,9 @@ function startGame(): void {
     mapAt = performance.now();
     const { name, areaKm2 } = update.metadata;
 
+    if (mapGeneration === update.generation && !mapImage.hidden) {
+      observeMap(name || recognizedMapName ? 'game_map_ready' : 'game_map_unknown')
+    }
     suppliedMapName = name
     if (mapGeneration !== update.generation) recognizedMapName = null
     text('#map-name', name ?? recognizedMapName ?? '')
@@ -877,7 +932,10 @@ $("#reconnect").addEventListener("click", () => {
   if (inviteChanged()) return
   stopGame();
   startGame();
-  if (requestedRoom) { disconnect("Reconnecting to squad…"); joinRequested(); }
+  if (requestedRoom) {
+    disconnect('Reconnecting to squad…')
+    joinRequested('squad_rejoin')
+  }
 });
 document.addEventListener("click", event => {
   const target = (event.target as Element).closest<HTMLButtonElement>("button[data-target]");
@@ -915,6 +973,7 @@ $("#open-settings").addEventListener("click", () => {
   skinField.value = prefs.skin;
   (field("playerStats") as HTMLInputElement).checked = prefs.playerStats;
   (field("diagnostics") as HTMLInputElement).checked = prefs.diagnostics;
+  privacyFields.health.checked = prefs.health
   field("endpoint").value = GAME_ORIGIN; section("configuration"); dialog.showModal();
 });
 document.querySelectorAll<HTMLButtonElement>("[data-section]").forEach(button => button.addEventListener("click", () => section(button.dataset.section!)));
@@ -930,6 +989,7 @@ form.addEventListener('submit', async event => {
     ...candidate,
     playerStats: privacyFields.playerStats.checked,
     diagnostics: privacyFields.diagnostics.checked,
+    health: privacyFields.health.checked,
   })
 
   applyPrivacy()
@@ -948,16 +1008,23 @@ const privacyFields = {
   shareInstruments: squadSharing,
   playerStats: field('playerStats') as HTMLInputElement,
   diagnostics: field('diagnostics') as HTMLInputElement,
+  health: field('health') as HTMLInputElement,
 }
 
 // Forget pending work and cached data when the pilot withdraws permission.
 function applyPrivacy(): void {
+  setHealthEnabled(prefs.health)
+  if (!prefs.health) {
+    gameState = undefined
+    interruptionAt = undefined
+    mapHealth = undefined
+  }
   if (!prefs.playerStats) profiles.clear()
   diagnostics.setEnabled(prefs.diagnostics)
   if (!prefs.diagnostics) altitudeDrops.clear()
 }
 
-// Keep local readings and display edits, but revoke all three optional disclosures.
+// Keep local readings and display edits, but revoke all optional disclosures.
 function stopSharing(): void {
   showStorageWarning(true)
   Object.assign(prefs, sharingOff)
@@ -1047,16 +1114,22 @@ setInterval(() => {
   if (expired) rebuildReports();
   for (const { member, seenAt, wallAt } of members.values()) {
     if (member.sample && Math.max(performance.now() - seenAt, Date.now() - wallAt) >= SAMPLE_LIFETIME_MS) {
+      if (member.id !== selfId) countHealth('squad_missing_sample')
       member.sample = null
       changed = true
     }
   }
   if (own && Math.max(performance.now() - ownAt, Date.now() - ownWallAt) >= SAMPLE_LIFETIME_MS) {
+    observeGame('stale')
     own = null; ownAt = 0; histories = emptyHistories(); syncPublishing();
     connection("game", "pending", "Readings stale; waiting for game");
     text("#feed-status", "Readings are stale; waiting for the local game."); visible("#feed-status", true); renderInstruments(); changed = true;
   }
-  if (mapAt && performance.now() - mapAt >= SAMPLE_LIFETIME_MS) { stopKills(); clearMap("Game map is stale; waiting for metadata."); }
+  if (mapAt && performance.now() - mapAt >= SAMPLE_LIFETIME_MS) {
+    observeMap('game_map_stale')
+    stopKills()
+    clearMap('Game map is stale; waiting for metadata.')
+  }
   if (contactsAt && performance.now() - contactsAt >= SAMPLE_LIFETIME_MS) clearContacts("unavailable");
   if (changed) renderSquad();
   updateAges();

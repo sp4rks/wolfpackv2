@@ -1,3 +1,4 @@
+import { boundedText } from './bounded-text.ts'
 import { displayName, record } from "../shared/protocol.ts";
 
 export type DiagnosticsBatch = { session: string; room: string | null; player: string; events: Array<Record<string, unknown>> };
@@ -122,21 +123,6 @@ export function diagnosticsBatch(value: unknown): DiagnosticsBatch | null {
   return { session: batch.session, room: batch.room as string | null, player, events };
 }
 
-// Read a request body while enforcing the byte limit on the actual stream.
-async function boundedText(stream: ReadableStream<Uint8Array> | null, max: number): Promise<string> {
-  if (!stream) throw new Error("Missing body");
-  const reader = stream.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read(); if (done) break;
-      size += value.length; if (size > max) { await reader.cancel(); throw new Error("Too large"); }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const bytes = new Uint8Array(size); let at = 0;
-  for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
-  return new TextDecoder().decode(bytes);
-}
 const reply = (message: string, status: number) => Response.json({ message }, { status, headers: { "Cache-Control": "no-store" } });
 
 // Accept one validated batch, log each event for Workers Logs, and never log request metadata.

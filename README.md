@@ -105,6 +105,19 @@ exclude names, IP addresses, invite keys, room and session IDs, chat, URLs,
 positions and raw error messages. They require no extra browser requests.
 Automatic request logs and tracing are disabled.
 
+**Share anonymous diagnostics** is off by default in **Settings**. When enabled,
+Wolf Pack counts lookup decisions, queue delays, results, game feed and map
+state changes, squad joins, interruptions and observation age ranges. Observation
+age includes the time before a squadmate sent the reading. The timing ranges
+show an upper bound on age.
+
+The browser sends only fixed counters, grouped in memory for up to 30 seconds
+or until the batch fills. Cloudflare Analytics Engine keeps the counts with
+their receipt time and Worker version for three months. No player, room or
+session identifiers, chat, locations, raw readings or invite keys are included.
+Failed batches are dropped. Turning this off discards pending counts and stops
+sending across open tabs. This setting is independent of sighting diagnostics.
+
 **Send sighting diagnostics** is off by default in **Settings**. Turning it on
 sends only target callout lines, their game sender, parse results and squad
 relay events to the Wolf Pack server logs (Cloudflare Workers Logs, kept for

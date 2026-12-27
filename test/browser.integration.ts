@@ -23,7 +23,7 @@ test('storage quota failure keeps a failed opt-out private across tabs and reloa
     const chat: { id: number; msg: string; enemy: boolean }[] = []
     const requests: string[] = []
 
-    await context.route('**/api/{player-stats,diagnostics}', route => {
+    await context.route('**/api/{player-stats,diagnostics,health-metrics}', route => {
       requests.push(route.request().url())
 
       return route.fulfill({ status: 503 })
@@ -36,6 +36,7 @@ test('storage quota failure keeps a failed opt-out private across tabs and reloa
     await pilot.goto(origin)
     await pilot.locator('#open-settings').click()
     expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(true)
+    await pilot.locator('[name=health]').check()
     await pilot.locator('[name=player]').fill('Pilot')
     await pilot.locator('#settings-form button[type=submit]').click()
     await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
@@ -73,6 +74,7 @@ test('storage quota failure keeps a failed opt-out private across tabs and reloa
     expect(await pilot.locator('#squad-rows').textContent()).toContain('Session-only pilot')
     await other.locator('#settings-dialog .storage-warning').waitFor({ state: 'visible', timeout: 3000 })
     expect(await other.locator('[name=playerStats]').isChecked()).toBe(false)
+    expect(await other.locator('[name=health]').isChecked()).toBe(false)
     await pilot.reload()
     await waitText(pilot, '#sighting-empty', 'Waiting for a new English')
     chat.push({ id: 1, msg: 'Attack Private(Plane)!', enemy: false })
@@ -85,6 +87,7 @@ test('storage quota failure keeps a failed opt-out private across tabs and reloa
     await pilot.reload()
     await pilot.locator('#open-settings').click()
     expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(false)
+    expect(await pilot.locator('[name=health]').isChecked()).toBe(false)
     await pilot.locator('[name=playerStats]').check()
     await pilot.locator('#settings-form button[type=submit]').click()
     await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
@@ -1884,6 +1887,102 @@ test('a changed invite waits for consent and malformed links never join the save
     await Promise.all([a.close(), b.close(), c.close()])
   }
 }, 45000)
+
+test('anonymous diagnostics batch only consented counts and stop across tabs', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+  const held = Promise.withResolvers<void>()
+
+  try {
+    const pilot = await context.newPage()
+    const editor = await context.newPage()
+    const posts: string[] = []
+    const chat: { id: number; msg: string; enemy: boolean }[] = []
+    let offline = false
+
+    await pilot.clock.install()
+    await installFakeSquad(pilot)
+    await context.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+
+      if (offline && path === '/state') return route.abort()
+
+      return route.fulfill({
+        json: path === '/gamechat' ? chat : { valid: false },
+        headers: { 'Access-Control-Allow-Origin': '*' },
+      })
+    })
+    await context.route('**/api/health-metrics', async route => {
+      posts.push(route.request().postData() ?? '')
+      await held.promise
+      await route.fulfill({ status: 204 })
+    })
+    await pilot.goto(origin + '/#room=' + 'f'.repeat(32))
+    await waitText(pilot, '#sighting-empty', 'Waiting for a new English')
+    await pilot.clock.fastForward(31_000)
+    await pilot.locator('#open-settings').click()
+    const consent = pilot.getByRole('checkbox', { name: 'Share anonymous diagnostics' })
+
+    expect(await consent.isChecked()).toBe(false)
+    expect(posts).toEqual([])
+    await pilot.locator('[name=playerStats]').uncheck()
+    await consent.check()
+    await pilot.locator('#settings-form button[type=submit]').click()
+    await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
+    await openSquad(pilot)
+    await pilot.locator('#enter').click()
+    await pilot.evaluate(() => {
+      const socket = (window as any).sockets.at(-1)
+      const welcome = { type: 'welcome', selfId: 'secret', members: [], serverNow: Date.now() }
+
+      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(welcome) }))
+      socket.dispatchEvent(new CloseEvent('close', { code: 1006 }))
+    })
+    await waitText(pilot, '#squad-status', 'Retrying')
+    offline = true
+    await waitText(pilot, '#feed-status', 'retrying')
+    await pilot.waitForFunction(() => (window as any).sockets.length === 2)
+    await pilot.evaluate(() => (window as any).sockets.at(-1).dispatchEvent(new CloseEvent('close', { code: 1006 })))
+    offline = false
+    chat.push({ id: 1, msg: 'Attack Private(Plane)!', enemy: false })
+    await waitText(pilot, '#sighting-rows', 'Private')
+    await waitText(pilot, '#feed-status', 'instruments are unavailable')
+    const pending = pilot.waitForRequest('**/api/health-metrics')
+
+    await pilot.clock.fastForward(31_000)
+    const request = await pending
+    const counts = request.postDataJSON()
+
+    expect(request.headers().referer).toBeUndefined()
+    expect(counts).toMatchObject({
+      stats_disabled: 1, game_unreachable: 1, game_recovered_lt_10s: 1,
+      squad_join: 1, squad_joined: 1, squad_disconnected: 1, squad_auto_retry: 1, squad_join_failed: 1,
+    })
+    expect(Object.keys(counts).every(key => /^(game|stats|squad)_[a-z0-9_]+$/.test(key))).toBe(true)
+    expect(Object.values(counts).every(value => Number.isSafeInteger(value))).toBe(true)
+    expect(request.postData()).not.toMatch(/Private|secret|ffffffff|Plane/)
+    // The clock advances all tabs together. Open the other tab after the pilot's first flush.
+    await editor.goto(origin)
+    await editor.locator('#open-settings').click()
+    expect(await editor.locator('[name=health]').isChecked()).toBe(true)
+    expect(await editor.locator('[name=diagnostics]').isChecked()).toBe(false)
+    await editor.locator('[name=health]').uncheck()
+    const aborted = pilot.waitForEvent('requestfailed', {
+      predicate: req => req.url().endsWith('/api/health-metrics'), timeout: 3000,
+    })
+
+    await editor.locator('#settings-form button[type=submit]').click()
+    await aborted
+    held.resolve()
+    await pilot.locator('#open-settings').click()
+    expect(await consent.isChecked()).toBe(false)
+    await pilot.clock.fastForward(31_000)
+    expect(posts).toHaveLength(1)
+  } finally {
+    held.resolve()
+    await context.close()
+  }
+}, 35000)
 
 test('replacing or invalidating an invite cancels a pending squad retry', async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
