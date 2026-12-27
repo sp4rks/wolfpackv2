@@ -268,7 +268,9 @@ below the summary to leave room for flight readings.
   broadcasts. Current samples live in WebSocket attachments, not a database or
   server-side history.
 - Readings and their short browser histories clear when polling stops, the map
-  changes, readings become unavailable, or `SAMPLE_LIFETIME_MS` expires. Age
+  changes, readings become unavailable, or `SAMPLE_LIFETIME_MS` expires.
+  Each aircraft ID change, including losing or regaining an ID, starts all
+  traces with the new sample. A missing field breaks only its own trace. Age
   starts when the paired requests begin and includes sleep. The first poll
   allows 30 seconds for permission and immediately replaces expired results
   with a fresh poll. Bearing has no history.
@@ -312,8 +314,9 @@ below the summary to leave room for flight readings.
   using each row’s throttle to choose between the normal and WEP references.
   Above 100% throttle, use WEP when available and the 100% target otherwise;
   at or below 100%, use the 100% target. They do not show each squadmate’s own
-  optimum. Within ±2 km/h is on target; colour saturates at ±15%, and text gives
-  the deviation.
+  optimum. Within ±2 km/h is on target and colour saturates at ±15%.
+  Comparison text uses the selected speed unit for the target, deviation
+  and tolerance. Conversions and rounding never affect the comparison.
   When only an estimate is available, the same estimated sea-level target is
   used regardless of throttle, without attributing it to a throttle setting.
 - **Look up public player stats** defaults on. For eligible new locally observed named calls,

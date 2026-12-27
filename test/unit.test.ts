@@ -436,21 +436,39 @@ test('Vy retries transient failures while active and caches definitive misses', 
   }
 })
 
+test('IAS display conversions leave the tolerance, WEP fallback and colors in game units', async () => {
+  const { iasComparison } = await import('../src/client/climb-speed.ts')
+  const reference = { normalKph: 245, wepKph: null }
+  const knots = { ...defaults, speed: 'kn' as const }
+  const onTarget = iasComparison(247, 110, reference, knots)
+  const below = iasComparison(242.9, 110, reference, knots)
+
+  expect(onTarget?.description).toBe('within 1.1 kn of your aircraft’s 100% Vy (132 kn); WEP reference unavailable.')
+  expect(below?.description).toBe('1.1 kn below your aircraft’s 100% Vy (132 kn); WEP reference unavailable.')
+  expect(onTarget?.color).toBe(iasComparison(245, 110, reference, defaults)?.color)
+  expect(below?.color).toBe(iasComparison(242.9, 110, reference, defaults)?.color)
+})
+
 test("Vy comparison and compass fallback are truthful", async () => {
   const { iasComparison } = await import("../src/client/climb-speed.ts");
-  expect(iasComparison(230, 100, { normalKph: 230, wepKph: 240 })?.description).toContain("100%");
-  expect(iasComparison(240, 101, { normalKph: 230, wepKph: 240 })?.description).toContain("WEP");
-  expect(iasComparison(240, 101, { normalKph: 230, wepKph: null })?.description).toContain("WEP reference unavailable");
-  expect(iasComparison(null, 100, { normalKph: 230, wepKph: 240 })).toBeNull();
-  expect(iasComparison(230, 100, { normalKph: null, wepKph: 240 })).toBeNull();
+
+  expect(iasComparison(230, 100, { normalKph: 230, wepKph: 240 }, defaults)?.description).toContain('100%')
+  expect(iasComparison(240, 101, { normalKph: 230, wepKph: 240 }, defaults)?.description).toContain('WEP')
+  expect(iasComparison(240, 101, { normalKph: 230, wepKph: null }, defaults)?.description)
+    .toContain('WEP reference unavailable')
+  expect(iasComparison(null, 100, { normalKph: 230, wepKph: 240 }, defaults)).toBeNull()
+  expect(iasComparison(230, 100, { normalKph: null, wepKph: 240 }, defaults)).toBeNull()
   const estimate = { normalKph: null, wepKph: null, estimatedKph: 217 };
+
   for (const throttle of [100, 110]) {
-    const comparison = iasComparison(220, throttle, estimate);
+    const comparison = iasComparison(220, throttle, estimate, defaults)
+
     expect(comparison?.description).toBe("3.0 km/h above your aircraft’s estimated sea-level Vy (217 km/h).");
     expect(comparison?.description).not.toMatch(/100%|WEP/);
-    expect(comparison?.color).toBe(iasComparison(220, 100, estimate)?.color);
+    expect(comparison?.color).toBe(iasComparison(220, 100, estimate, defaults)?.color)
   }
-  expect(iasComparison(230, 100, { normalKph: 230, wepKph: null, estimatedKph: 217 })?.description).toContain("100%");
+  expect(iasComparison(230, 100, { normalKph: 230, wepKph: null, estimatedKph: 217 }, defaults)?.description)
+    .toContain('100%')
   expect(normalizeTelemetry({ valid: true, "IAS, km/h": 1 }, { valid: true, compass1: 0 })?.headingDeg).toBe(0);
   expect(normalizeTelemetry({ valid: true, "IAS, km/h": 1 }, { valid: true, compass1: -90 })?.headingDeg).toBe(270);
 });

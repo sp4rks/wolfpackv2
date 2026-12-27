@@ -1545,6 +1545,66 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   await context.close();
 }, 90000);
 
+test('instrument traces restart on a direct aircraft change, unknown identity and new map', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+  let aircraft: string | null = 'bf-109f-4'
+  let generation = 1
+  let ias = 359
+  let oil: number | null = 90
+
+  try {
+    await page.clock.install()
+    await referenceFixtures(page.context())
+    await page.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+      const headers = { 'Access-Control-Allow-Origin': '*' }
+      const json = path === '/state' ? {
+        valid: true, 'IAS, km/h': ias, 'TAS, km/h': 390, 'H, m': 2500, 'Vy, m/s': 4,
+        'throttle 1, %': 95, 'water temp 1, C': 87, 'oil temp 1, C': oil,
+      } : path === '/indicators' ? { valid: true, type: aircraft }
+        : path === '/map_info.json' ? { map_generation: generation }
+        : path === '/hudmsg' ? { events: [], damage: [] } : []
+
+      if (path === '/map.img') return route.fulfill({ contentType: 'image/png', body: image, headers })
+
+      return route.fulfill({ json, headers })
+    })
+    await page.goto(origin)
+    await waitVisible(page, '#live-map', true)
+    await waitText(page, '[data-value=ias]', '359')
+    // Verify each update before advancing the next poll so a skipped first point cannot hide a failure.
+    const read = async (value: number, traces: number) => {
+      ias = value
+      await page.clock.fastForward(2100)
+      await waitText(page, '[data-value=ias]', String(ias))
+      expect(await page.locator('[data-trace] polyline').count()).toBe(traces)
+    }
+
+    await read(360, 7)
+    aircraft = 'p-40e'
+    await read(185, 0)
+    await read(186, 7)
+    oil = null
+    await read(187, 6)
+    oil = 88
+    await read(188, 6)
+    await read(189, 7)
+    aircraft = null
+    await read(190, 0)
+    await read(191, 7)
+    aircraft = 'p-40e'
+    await read(192, 0)
+    await read(193, 7)
+    generation++
+    await page.clock.fastForward(2100)
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#live-map')?.src.endsWith('?gen=2'))
+    await waitText(page, '[data-value=ias]', '193')
+    expect(await page.locator('[data-trace] polyline').count()).toBe(0)
+    await read(194, 7)
+  } finally { await page.close() }
+}, 20000)
+
 for (const interruption of ['sleep', 'map change']) {
   test(`late first telemetry after ${interruption} never reaches instruments or the squad`, async () => {
     browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
@@ -2124,6 +2184,68 @@ test("joined squad is remembered for explicit rejoin and can be forgotten", asyn
   } finally { await context.close(); await instance.close(); }
 }, 60000);
 
+test('IAS comparisons use the selected speed unit and local targets for every pilot', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+
+  try {
+    await installFakeSquad(page)
+    await page.route('**/api/climb-speed?**', route => {
+      const local = new URL(route.request().url()).searchParams.get('aircraft') === 'bf-109f-4'
+
+      return route.fulfill({ json: local ? { normalKph: 245, wepKph: 265 } : { normalKph: 315, wepKph: 330 } })
+    })
+    await page.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+      const json = path === '/state' ? { valid: true, 'IAS, km/h': 360, 'throttle 1, %': 110 }
+        : path === '/indicators' ? { valid: true, type: 'bf-109f-4' }
+        : path === '/gamechat' ? [] : { valid: false }
+
+      return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await page.goto(origin)
+    await waitText(page, '#squad-rows', '265 km/h')
+    await openSquad(page)
+    await page.locator('#enter').click()
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => {
+      const socket = (window as any).sockets[0]
+      const serverNow = Date.now()
+      const sample = { aircraft: 'p-40e', iasKph: 243, throttlePct: 85 }
+      const member = { id: 'wing', name: 'Wing', sample }
+
+      socket.dispatchEvent(new Event('open'))
+
+      for (const data of [
+        { type: 'welcome', serverNow, selfId: 'me', members: [], kills: null },
+        { type: 'member', member, observedAt: serverNow },
+      ]) socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }))
+    })
+    await waitText(page, '#squad-rows', '315 km/h')
+    const instrument = page.locator('[data-value=ias]')
+    const rows = page.locator('#squad-rows [data-label=IAS] > span')
+
+    for (const [setting, unit, reading, deviation, wep, tolerance, normal] of [
+      ['kn', 'kn', 194, '51.3', 143, '1.1', 132],
+      ['mph', 'mph', 224, '59.0', 165, '1.2', 152],
+      ['kmh', 'km/h', 360, '95.0', 265, '2', 245],
+    ] as const) {
+      const local = `${deviation} ${unit} above your aircraft’s WEP Vy (${wep} ${unit}).`
+      const wing = `within ${tolerance} ${unit} of your aircraft’s 100% Vy (${normal} ${unit}).`
+
+      await page.locator('#open-settings').click()
+      await page.locator('[data-section=display]').click()
+      await page.locator('[name=speed]').selectOption(setting)
+      await page.locator('#settings-form button[type=submit]').click()
+      await page.locator('#settings-dialog').waitFor({ state: 'hidden' })
+      expect(await instrument.getAttribute('title')).toBe(local)
+      expect(await instrument.getAttribute('aria-label')).toBe(`${reading} ${unit}; ${local}`)
+      expect(await rows.evaluateAll(els => els.map(el => el.getAttribute('title')))).toEqual([local, wing])
+      expect(await rows.locator('.visually-hidden').allTextContents()).toEqual(['. ' + local, '. ' + wing])
+    }
+  } finally { await page.close() }
+}, 20000)
+
 test("Vy references follow only the local aircraft, expire safely, and display with units and heading", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await browser.newContext(); await referenceFixtures(context); const page = await context.newPage();
@@ -2201,6 +2323,8 @@ test("D.521 estimated Vy uses the local Worker and remains neutral across settin
     await page.locator('#open-settings').click(); await page.locator('[data-section="display"]').click();
     await page.locator('[name="speed"]').selectOption('mph'); await page.locator('#settings-form button[type="submit"]').click();
     expect(await cell.innerText()).toBe("135 mph (est.)");
+    expect(await page.locator('[data-value=ias]').getAttribute('title'))
+      .toBe('1.9 mph above your aircraft’s estimated sea-level Vy (135 mph).')
     // More than the negative-cache TTL, but within the positive-cache TTL.
     await page.evaluate(() => { const now = Date.now.bind(Date); Date.now = () => now() + 301_000; });
     aircraft = "other"; await waitText(page, '#squad-rows td[data-label="Aircraft"]', "other");

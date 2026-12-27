@@ -1,4 +1,6 @@
-import { spectrum } from "./colour.ts";
+import type { Preferences } from './derived.ts'
+import { spectrum } from './colour.ts'
+import { speed, speedUnit } from './derived.ts'
 
 export type ClimbSpeeds = { normalKph: number | null; wepKph: number | null; estimatedKph?: number | null };
 type ActiveLookup = { controller?: AbortController; timer?: ReturnType<typeof setTimeout> };
@@ -54,7 +56,13 @@ export function climbSpeedLookup(onChange: () => void) {
   return { setActive, get };
 }
 
-export function iasComparison(ias: number | null, throttle: number | null, reference: ClimbSpeeds | null): { color: string; description: string } | null {
+// Compare unrounded game speeds in km/h and convert only the description.
+export function iasComparison(
+  ias: number | null,
+  throttle: number | null,
+  reference: ClimbSpeeds | null,
+  prefs: Preferences,
+): { color: string; description: string } | null {
   if (ias === null || !Number.isFinite(ias) || ias < 0 || !reference) return null;
   const estimate = reference.normalKph === null && reference.wepKph === null ? reference.estimatedKph ?? null : null;
   const wep = throttle !== null && Number.isFinite(throttle) && throttle > 100 && reference.wepKph !== null;
@@ -62,8 +70,16 @@ export function iasComparison(ias: number | null, throttle: number | null, refer
   if (target === null || !Number.isFinite(target) || target <= 0) return null;
   const diff = ias - target;
   const amount = Math.min(1, Math.max(0, (Math.abs(diff) - 2) / Math.max(1, target * .15 - 2)));
-  const deviation = Math.abs(diff) <= 2 ? "within 2 km/h of" : `${Math.abs(diff).toFixed(1)} km/h ${diff < 0 ? "below" : "above"}`;
-  return { color: spectrum(diff < 0 ? -amount : amount), description: estimate !== null
-    ? `${deviation} your aircraft’s estimated sea-level Vy (${target} km/h).`
-    : `${deviation} your aircraft’s ${wep ? "WEP" : "100%"} Vy (${target} km/h)${!wep && throttle !== null && throttle > 100 ? "; WEP reference unavailable" : ""}.` };
+  const unit = speedUnit(prefs)
+  const deviation = Math.abs(diff) <= 2
+    ? `within ${speed(2, prefs, prefs.speed === 'kmh' ? 0 : 1)} ${unit} of`
+    : `${speed(Math.abs(diff), prefs, 1)} ${unit} ${diff < 0 ? 'below' : 'above'}`
+  const label = estimate !== null ? 'estimated sea-level' : wep ? 'WEP' : '100%'
+  const fallback = estimate === null && !wep && throttle !== null && throttle > 100
+    ? '; WEP reference unavailable' : ''
+
+  return {
+    color: spectrum(diff < 0 ? -amount : amount),
+    description: `${deviation} your aircraft’s ${label} Vy (${speed(target, prefs)} ${unit})${fallback}.`,
+  }
 }

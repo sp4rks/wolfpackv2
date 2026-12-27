@@ -27,7 +27,10 @@ export const speedUnit = (p: Preferences) => ({ kmh: "km/h", mph: "mph", kn: "kn
 export const altitudeUnit = (p: Preferences) => p.altitude;
 export const climbUnit = (p: Preferences) => p.climb === "ms" ? "m/s" : "ft/min";
 export const tempUnit = (p: Preferences) => p.temp === "c" ? "°C" : "°F";
-export function speed(n: number | null, p: Preferences): string { return n === null ? "—" : number(n * ({ kmh: 1, mph: 0.621371, kn: 0.539957 })[p.speed]); }
+// Instrument values use whole units while comparisons can show smaller differences.
+export function speed(n: number | null, p: Preferences, digits = 0): string {
+  return n === null ? '—' : number(n * ({ kmh: 1, mph: 0.621371, kn: 0.539957 })[p.speed], digits)
+}
 export function altitude(n: number | null, p: Preferences): string { return n === null ? "—" : number(n * (p.altitude === "ft" ? 3.28084 : 1)); }
 export function climb(n: number | null, p: Preferences): string { return n === null ? "—" : `${n > 0 ? "+" : ""}${number(n * (p.climb === "ftmin" ? 196.8504 : 1), p.climb === "ms" ? 1 : 0)}`; }
 export function temperature(n: number | null, p: Preferences): string { return n === null ? "—" : number(p.temp === "f" ? n * 9 / 5 + 32 : n); }

@@ -241,7 +241,7 @@ function renderInstruments(): void {
   text("#bearing-direction", heading === "—" ? "" : heading.slice(3));
   $("#own-bearing-arrow").innerHTML = arrow(reading?.headingDeg);
   const ias = $<HTMLElement>('[data-value="ias"]');
-  const comparison = iasComparison(reading?.iasKph ?? null, reading?.throttlePct ?? null, lookup.get(own?.aircraft));
+  const comparison = iasComparison(reading?.iasKph ?? null, reading?.throttlePct ?? null, lookup.get(own?.aircraft), prefs)
   ias.style.color = comparison?.color ?? "";
   if (comparison) { ias.setAttribute("title", comparison.description); ias.setAttribute("aria-label", `${values.ias} ${speedUnit(prefs)}; ${comparison.description}`); } else { ias.removeAttribute("title"); ias.removeAttribute("aria-label"); }
   const angle = climbAngle(reading?.iasKph ?? null, reading?.climbMps ?? null);
@@ -276,7 +276,7 @@ function renderSquad(): void {
   const ownLabel = !selfId && player === defaults.player ? player : `${player} (you)`
   const rows = [{ name: ownLabel, sample: own }, ...remoteSquad()]
   const html = rows.map(({ name, sample: s }) => {
-    const comparison = iasComparison(s?.iasKph ?? null, s?.throttlePct ?? null, reference);
+    const comparison = iasComparison(s?.iasKph ?? null, s?.throttlePct ?? null, reference, prefs)
     const iasAttrs = comparison ? ` style="color:${comparison.color}" title="${escape(comparison.description)}"` : "";
     const rowReference = lookup.get(s?.aircraft);
     const target = (value: number | null | undefined) => value == null ? "—" : `${speed(value, prefs)} ${speedUnit(prefs)}`;
@@ -797,12 +797,13 @@ function startGame(): void {
   startChat()
   // Date a reading from its oldest possible value, even if the paired request completed later.
   function updateInstruments(update: FeedUpdate): void {
+    if (!update.sample || own?.aircraft !== update.sample.aircraft) histories = emptyHistories()
     own = update.sample
+    if (own) addHistory(histories, own)
     ownAt = update.status === 'live' ? update.startedAt : 0
     ownWallAt = update.status === 'live' ? update.startedWallAt : 0
     syncPublishing()
     connection("game", update.status === "live" || update.status === "waiting" ? "connected" : "disconnected", update.status === "live" ? "Connected" : update.status === "waiting" ? "Connected; instruments unavailable" : update.status === "denied" ? "Loopback access denied" : "Unreachable; retrying");
-    if (own) addHistory(histories, own); else histories = emptyHistories();
     if (selfId && members.has(selfId)) remember({ ...members.get(selfId)!.member, sample: own });
     if (update.status === "denied") {
       stopGame();
