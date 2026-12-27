@@ -54,6 +54,7 @@ function sessionId(): string {
 // Buffer opt-in diagnostics in memory and send each batch once, dropping failures.
 export function sightingDiagnostics() {
   const session = sessionId(), buffer: DiagnosticEvent[] = [];
+  let active: AbortController | undefined
   let enabled = false, busy = false, player = "You", roomForHash: string | null = null, roomHash: string | null = null, generation = 0;
   async function flush(): Promise<void> {
     if (busy || !enabled || !buffer.length) return;
@@ -67,14 +68,29 @@ export function sightingDiagnostics() {
           events.push(buffer.shift()!); bytes += size;
         }
         try {
-          await fetch("/api/diagnostics", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ session, room: roomHash, player, events }), signal: AbortSignal.timeout(8000) });
+          active = new AbortController()
+          await fetch('/api/diagnostics', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ session, room: roomHash, player, events }),
+            signal: AbortSignal.any([active.signal, AbortSignal.timeout(8000)]),
+          })
         } catch { /* Deliberately drop failed batches instead of retrying. */ }
+        finally { active = undefined }
       }
     } finally { busy = false; }
   }
   setInterval(() => { void flush(); }, 5000);
   return {
-    setEnabled(value: boolean) { enabled = value; if (!value) buffer.length = 0; },
+    // An opt-out also cancels a batch already in flight.
+    setEnabled(value: boolean) {
+      enabled = value
+      if (!value) {
+        buffer.length = 0
+        active?.abort()
+      }
+    },
     setPlayer(value: string) { player = value; },
     setRoom(key: string | null) {
       if (key === roomForHash) return;

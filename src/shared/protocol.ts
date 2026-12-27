@@ -31,15 +31,15 @@ export function killIdentity(value: string): string | null {
 
 export type ClientMessage =
   | { type: 'join'; name: string; reconnectToken?: string }
-  | { type: "telemetry"; sample: Telemetry | null }
-  | { type: "sighting"; sighting: RoomSighting }
+  | { type: 'telemetry'; sample: Telemetry | null; observedAt?: number }
+  | { type: 'sighting'; sighting: RoomSighting; observedAt?: number }
   | { type: "kills"; kills: number | null };
 
 export type ServerMessage =
-  | { type: "welcome"; selfId: string; members: Member[]; kills?: number | null }
-  | { type: "member"; member: Member }
+  | { type: 'welcome'; selfId: string; members: Member[]; kills?: number | null; serverNow?: number }
+  | { type: 'member'; member: Member; observedAt?: number }
   | { type: "left"; id: string }
-  | { type: "sighting"; sighting: RoomSighting }
+  | { type: 'sighting'; sighting: RoomSighting; observedAt?: number }
   | { type: "kills"; kills: number | null };
 
 export function record(value: unknown): Record<string, unknown> | null {
@@ -109,9 +109,18 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     return message.kills === null || (Number.isSafeInteger(message.kills) && (message.kills as number) >= 0 && (message.kills as number) <= 100_000)
       ? { type: "kills", kills: message.kills as number | null } : null;
   }
-  if (message?.type === "sighting") {
-    const sighting = roomSighting(message.sighting);
-    return sighting ? { type: "sighting", sighting } : null;
+  // Older dashboards omit the observation time. Never silently downgrade an invalid timestamp.
+  const observedAt = message?.observedAt
+
+  if (observedAt !== undefined && (typeof observedAt !== 'number' || !Number.isSafeInteger(observedAt) || observedAt < 0)) {
+    return null
+  }
+  const timing = observedAt === undefined ? {} : { observedAt }
+
+  if (message?.type === 'sighting') {
+    const sighting = roomSighting(message.sighting)
+
+    return sighting ? { type: 'sighting', sighting, ...timing } : null
   }
   if (message?.type !== "telemetry") return null;
   if (message.sample === null) return { type: "telemetry", sample: null };
@@ -125,5 +134,5 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     hasReading ||= sample[key] !== null;
   }
   if (!hasReading) return null;
-  return { type: "telemetry", sample };
+  return { type: 'telemetry', sample, ...timing }
 }

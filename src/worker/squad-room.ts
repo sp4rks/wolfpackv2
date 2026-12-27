@@ -10,7 +10,9 @@ type Bucket = { tokens: number; at: number };
 type Connection = {
   member: Member
   reconnectToken?: string
+  // Rate-limit by receipt, but expire snapshots by observation when the sender supplies it.
   sampledAt: number
+  observedAt?: number
   kills?: number | null
   sightings?: Bucket
   killRate?: Bucket
@@ -61,24 +63,30 @@ export class SquadRoom extends DurableObject<Env> {
         if (peer.readyState !== WebSocket.OPEN) continue
         members.push({
           ...state.member,
-          sample: Date.now() - state.sampledAt < SAMPLE_LIFETIME_MS ? state.member.sample : null,
+          sample: Date.now() - (state.observedAt ?? state.sampledAt) < SAMPLE_LIFETIME_MS ? state.member.sample : null,
         })
       }
 
       if (members.length >= MAX_MEMBERS) return socket.close(1008, 'Squad room is full')
       socket.serializeAttachment({ member, sampledAt: 0, reconnectToken })
-      this.send(socket, { type: "welcome", selfId: member.id, members: [...members, member], kills: this.totalKills() });
+      this.send(socket, {
+        type: 'welcome', selfId: member.id, members: [...members, member], kills: this.totalKills(), serverNow: Date.now(),
+      })
       this.broadcast({ type: "member", member }, socket);
       return;
     }
     if (!connection) return socket.close(1008, "Join first");
 
-    const now = Date.now();
+    const now = Date.now()
+    const observedAt = message.type === 'kills' ? undefined : message.observedAt
+
+    // Keep legacy messages untimed. Using their arrival here would erase any delay on the way to the room.
+    if (observedAt !== undefined && (now - observedAt >= SAMPLE_LIFETIME_MS || observedAt > now)) return
     if (message.type === "sighting") {
       const sightings = take(connection.sightings, now, 24, 8);
       if (!sightings) return;
       socket.serializeAttachment({ ...connection, sightings });
-      this.broadcast({ type: "sighting", sighting: message.sighting });
+      this.broadcast({ type: 'sighting', sighting: message.sighting, observedAt })
       return;
     }
     if (message.type === "kills") {
@@ -95,8 +103,8 @@ export class SquadRoom extends DurableObject<Env> {
     if (!message.sample && !connection.member.sample) return;
     if (message.sample && now - connection.sampledAt < MIN_UPDATE_MS) return;
     const member = { ...connection.member, sample: message.sample };
-    socket.serializeAttachment({ ...connection, member, sampledAt: message.sample ? now : connection.sampledAt });
-    this.broadcast({ type: "member", member }, socket);
+    socket.serializeAttachment({ ...connection, member, observedAt, sampledAt: message.sample ? now : connection.sampledAt })
+    this.broadcast({ type: 'member', member, observedAt }, socket)
   }
 
   override webSocketClose(socket: WebSocket): void {

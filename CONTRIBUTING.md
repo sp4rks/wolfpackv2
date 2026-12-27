@@ -164,9 +164,11 @@ squad preferences.
   buffered messages are undated and do not create sightings. New supported
   English radio calls create local sightings stamped with their arrival time.
   Joined clients relay only parsed player, aircraft, grid, altitude and
-  game-reported caller (not authenticated). No initial history, already-observed
-  prejoin sightings, or retry recovery backfill is relayed. Recovery backfill
-  may still appear locally, because its freshness cannot be established.
+  game-reported caller (not authenticated). On welcome, read chat immediately
+  after any pending request. Keep calls from that first interval local to the
+  dashboard. Relay only calls bracketed by reads in the same joined session.
+  After a chat failure, browser freeze or polling gap of 12 seconds or more,
+  read from ID zero and skip buffered calls for sightings, lookups and relay.
   The room broadcasts without storing history (diagnostics go to Worker logs,
   never to room storage). Room-only reports expire after 120 seconds.
   Compatible copies of the same call can supply missing grid and altitude in
@@ -176,12 +178,14 @@ squad preferences.
   the local data. Outgoing sightings always use the original parsed fields.
   Show only the reported grid and altitude, not an inferred position. During
   retries, existing chat and sightings are historical. A known map change or
-  invalid map clears local and room reports. A chat ID restart clears local
+  invalid map clears local and room reports, cancels pending chat and starts
+  a new baseline so the next match can reuse IDs. A chat ID restart clears local
   reports but leaves room reports until expiry, leave, or a known map reset.
   Reconnect clears local reports and switches the room socket. Once per
-  explicit join, a welcomed socket closing with code 1006, 1011, 1012 or 1013
-  triggers a squad-only retry after one second. Leaving, forgetting the room
-  or starting a new connection cancels the pending retry.
+  explicit join, a welcomed socket closing with code 1006, 1011, 1012, 1013
+  or 4000 (clock change) triggers a squad-only retry after one second. Leaving,
+  forgetting the room, changing the invite or starting a new connection cancels
+  the pending retry.
 
 - The Squad kill count is a bounded, in-memory observation of the HUD `damage`
   lane, never sender chat or a scoreboard. Nonempty sender records are ignored. It counts supported English active and
@@ -233,9 +237,18 @@ squad preferences.
   or invalid readings are not zero, and a valid game response is not proof of a
   live battle. The UI waits for a fresh update instead of treating an untimed
   welcome snapshot as current.
+- The welcome frame supplies the room clock. Use the join round trip to bound
+  observation times without comparing pilots’ wall clocks. The sender includes
+  `observedAt` on instrument and sighting frames. Transit consumes the 12-second
+  freshness budget and counts toward the displayed age. The room still relays
+  untimed legacy frames, but current dashboards ignore untimed readings and
+  sightings. Membership, explicit clears and kill counts remain independent.
 - Sightings and own kill counts are shared automatically while joined, regardless
   of the instrument toggle. Older servers omit the welcome `kills` capability;
   clients do not send combat messages to them.
+- Only an absent `room` parameter permits fallback to a saved room. Malformed
+  or duplicate room keys block joining. A new invite leaves an active session
+  unchanged until the pilot leaves and explicitly joins the new room.
 - The server assigns connection identities. Invites are random 128-bit bearer
   secrets: anyone with the link can join and use any display name. The key stays
   in the URL fragment, travels in the WebSocket subprotocol header, and is

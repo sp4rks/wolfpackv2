@@ -1,4 +1,4 @@
-import { killIdentity, record } from "../shared/protocol.ts";
+import { killIdentity, record, SAMPLE_LIFETIME_MS } from '../shared/protocol.ts'
 import { GAME_ORIGIN, POLL_MS } from "./telemetry.ts";
 
 export type ChatMessage = { id: number; msg: string; sender: string | null; channel: string | null; enemy: boolean; receivedAt: number | null };
@@ -149,42 +149,96 @@ export function parseSighting(message: ChatMessage): Sighting | null {
 
 export type ChatUpdate = { status: "live" | "retrying"; messages: ChatMessage[]; fresh: ChatMessage[]; reset: boolean; relayFresh: boolean };
 
-// One request at a time. Recovery re-bootstraps to detect an ID restart.
-export function watchChat(onUpdate: (update: ChatUpdate) => void): () => void {
-  const stop = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined, first = true, initialized = false, recovering = false, cursor = 0;
-  let messages: ChatMessage[] = [];
-  const poll = async () => {
-    try {
-      const baseline = !initialized || recovering;
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(first ? 30_000 : 3_000)]);
-      const options: RequestInit & { targetAddressSpace: "loopback" } = { signal, targetAddressSpace: "loopback", mode: "cors", credentials: "omit", cache: "no-store", redirect: "error" };
-      const response = await fetch(`${GAME_ORIGIN}/gamechat?lastId=${baseline ? 0 : cursor}`, options);
-      if (!response.ok) throw new Error("Chat unavailable");
-      const incoming = normalizeChat(await response.json());
-      if (stop.signal.aborted) return;
-      const max = incoming.at(-1)?.id ?? 0;
-      const reset = initialized && recovering && max < cursor;
-      if (!initialized || reset) { messages = []; cursor = 0; }
-      const now = Date.now();
-      const fresh: ChatMessage[] = [];
-      for (const entry of incoming) {
-        if (entry.id <= cursor) continue;
-        const msg = { ...entry, receivedAt: !initialized || reset ? null : now };
-        messages.push(msg);
-        if (msg.receivedAt !== null) fresh.push(msg);
-      }
-      cursor = Math.max(cursor, max);
-      messages = messages.slice(-MAX_MESSAGES);
-      initialized = true; recovering = false; first = false;
-      onUpdate({ status: "live", messages: [...messages].reverse(), fresh, reset, relayFresh: !baseline });
-    } catch {
-      if (stop.signal.aborted) return;
-      first = false; recovering = initialized;
-      onUpdate({ status: "retrying", messages: [...messages].reverse(), fresh: [], reset: false, relayFresh: false });
+type ChatRead = { wall: number; tick: number; session: number | undefined }
+
+// A long pause invalidates the game's undated backlog even when no HTTP request failed.
+// Wall time covers system sleep on platforms where the monotonic clock also pauses.
+function chatGap({ wall, tick }: ChatRead): boolean {
+  const elapsed = Date.now() - wall
+
+  return elapsed < 0 || Math.max(elapsed, performance.now() - tick) >= SAMPLE_LIFETIME_MS
+}
+
+// Keep at most one request in flight. Only relay an interval bracketed by reads in the same joined session.
+export function watchChat(joinedSession: () => number | undefined, onUpdate: (update: ChatUpdate) => void) {
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let first = true
+  let previous: ChatRead | undefined
+  let joinPending = false
+  let cursor = 0
+  let messages: ChatMessage[] = []
+
+  document.addEventListener('freeze', () => { previous = undefined }, { signal: stop.signal })
+
+  // A recovery snapshot can contain old messages or a new ID sequence. Advance the cursor without dating either.
+  async function poll() {
+    const prior = previous && !chatGap(previous) ? previous : undefined
+    const current = { wall: Date.now(), tick: performance.now(), session: joinedSession() }
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(first ? 30_000 : 3_000)])
+    const options: RequestInit & { targetAddressSpace: 'loopback' } = {
+      signal, targetAddressSpace: 'loopback', mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
     }
-    if (!stop.signal.aborted) timer = setTimeout(poll, POLL_MS);
-  };
-  void poll();
-  return () => { stop.abort(); clearTimeout(timer); };
+
+    timer = undefined
+    first = false
+    previous = current
+    try {
+      const response = await fetch(`${GAME_ORIGIN}/gamechat?lastId=${prior ? cursor : 0}`, options)
+
+      if (!response.ok) throw new Error('Chat unavailable')
+      const incoming = normalizeChat(await response.json())
+
+      if (stop.signal.aborted) return
+      // A freeze can interrupt an in-flight read, including the initial browser permission prompt.
+      if (previous !== current || chatGap(prior ?? current)) throw new Error('Chat interrupted')
+
+      const max = incoming.at(-1)?.id ?? 0
+      const reset = !prior && max < cursor
+      const receivedAt = prior ? Date.now() : null
+      const fresh: ChatMessage[] = []
+      const relayFresh = current.session !== undefined && current.session === prior?.session &&
+        current.session === joinedSession()
+
+      if (reset) {
+        messages = []
+        cursor = 0
+      }
+
+      for (const entry of incoming) {
+        if (entry.id <= cursor) continue
+        const msg = { ...entry, receivedAt }
+
+        messages.push(msg)
+        if (msg.receivedAt !== null) fresh.push(msg)
+      }
+      cursor = Math.max(cursor, max)
+      messages = messages.slice(-MAX_MESSAGES)
+      onUpdate({ status: 'live', messages: [...messages].reverse(), fresh, reset, relayFresh })
+    } catch {
+      if (stop.signal.aborted) return
+      previous = undefined
+      onUpdate({ status: 'retrying', messages: [...messages].reverse(), fresh: [], reset: false, relayFresh: false })
+    }
+    if (!stop.signal.aborted) timer = setTimeout(poll, joinPending ? 0 : POLL_MS)
+    joinPending = false
+  }
+
+  void poll()
+
+  return {
+    // Read the ambiguous interval immediately on welcome, once any pending request has finished.
+    joined() {
+      if (timer === undefined) joinPending = true
+      else {
+        clearTimeout(timer)
+        void poll()
+      }
+    },
+    // Discard callbacks and lifecycle events from the previous map or game connection.
+    stop() {
+      stop.abort()
+      clearTimeout(timer)
+    },
+  }
 }

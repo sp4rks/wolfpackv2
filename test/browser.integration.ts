@@ -13,6 +13,174 @@ const openSquad = async (page: Page) => {
 };
 const referenceFixtures = (context: BrowserContext) => context.route("**/api/climb-speed?**", route => route.fulfill({ json: { normalKph: null, wepKph: null } }));
 
+test('cross-tab instrument opt-out clears the viewer and survives an open squad form', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+
+  try {
+    const pilot = await context.newPage()
+    const viewer = await context.newPage()
+    let speed = 211
+
+    await referenceFixtures(context)
+    await context.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+      const valid = route.request().frame().page() === pilot
+      const json = path === '/gamechat' ? [] : path === '/state' ? { valid, 'IAS, km/h': speed } : { valid: false }
+
+      return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await pilot.goto(origin)
+    await openSquad(pilot)
+    await pilot.locator('#enter').click()
+    await waitText(pilot, '#squad-status', 'Connected.')
+    await viewer.goto((await pilot.locator('#invite').getAttribute('href'))!)
+    await openSquad(viewer)
+    await viewer.locator('#enter').click()
+    await waitText(viewer, '#squad-rows', '211 km/h')
+
+    await openSquad(pilot)
+    await pilot.locator('[name=squad]').fill('Draft')
+    await openSquad(viewer)
+    await viewer.locator('[name=shareInstruments]').uncheck()
+    await viewer.locator('#squad-form button[type=submit]').click()
+    await waitText(pilot, '#publish-status', 'Instrument sharing is off.')
+    expect(await pilot.locator('[name=shareInstruments]').isChecked()).toBe(false)
+    // The viewer must receive a clear before normal sample expiry.
+    await viewer.waitForFunction(() => !document.querySelector('#squad-rows')!.textContent.includes('211 km/h'),
+      undefined, { timeout: 3000 })
+    await pilot.locator('#squad-form button[type=submit]').click()
+    await pilot.locator('#squad-popover').waitFor({ state: 'hidden' })
+    speed = 325
+    await waitText(pilot, '[data-value=ias]', '325')
+    expect(await viewer.locator('#squad-rows').textContent()).not.toContain('325 km/h')
+    expect(await pilot.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!)))
+      .toMatchObject({ squad: 'Draft', shareInstruments: false })
+
+    await openSquad(pilot)
+    await pilot.locator('[name=shareInstruments]').check()
+    await pilot.locator('#squad-form button[type=submit]').click()
+    await waitText(viewer, '#squad-rows', '325 km/h')
+    await waitText(viewer, '#publish-status', 'Instrument sharing is off.')
+  } finally { await context.close() }
+}, 30000)
+
+test('cross-tab privacy changes cancel pending requests and survive settings and skin saves', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+  const held = Promise.withResolvers<void>()
+
+  try {
+    const pilot = await context.newPage()
+    const editor = await context.newPage()
+    const chat: { id: number; msg: string; enemy: boolean }[] = []
+    const lookups: string[] = []
+    const batches: Page[] = []
+
+    await context.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+      const json = path === '/gamechat' ? (route.request().frame().page() === pilot ? chat : []) : { valid: false }
+
+      return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await context.route('**/api/player-stats', async route => {
+      lookups.push(route.request().postDataJSON().nickname)
+      await held.promise
+      await route.fulfill({ json: { updated: null, modes: [] } })
+    })
+    await context.route('**/api/diagnostics', async route => {
+      batches.push(route.request().frame().page())
+      await held.promise
+      await route.fulfill({ status: 204 })
+    })
+    await pilot.goto(origin)
+    await editor.goto(origin)
+    await waitText(pilot, '#sighting-empty', 'Waiting for a new English')
+    await editor.locator('#open-settings').click()
+    await editor.locator('[name=diagnostics]').check()
+    await editor.locator('#settings-form button[type=submit]').click()
+    await pilot.waitForFunction(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences') ?? '{}').diagnostics)
+    await pilot.locator('#open-settings').click()
+    expect(await pilot.locator('[name=diagnostics]').isChecked()).toBe(false)
+    await pilot.locator('[name=diagnostics]').check()
+    await pilot.locator('#settings-form button[type=submit]').click()
+
+    const pending = pilot.waitForRequest('**/api/diagnostics', { timeout: 10000 })
+
+    chat.push({ id: 1, msg: 'Attack Pending(Plane)!', enemy: false }, { id: 2, msg: 'Attack Queued(Plane)!', enemy: false })
+    await waitText(pilot, '#selected-stats', 'Looking up')
+    await pending
+    await pilot.locator('#open-settings').click()
+    await pilot.locator('[name=player]').fill('Unsaved pilot')
+    await editor.locator('#open-settings').click()
+    await editor.locator('[name=playerStats]').uncheck()
+    await editor.locator('[name=diagnostics]').uncheck()
+    await editor.locator('[name=player]').fill('Other pilot')
+    // Neither pending request should have to reach its eight-second timeout.
+    const lookupAbort = pilot.waitForEvent('requestfailed', {
+      predicate: req => req.url().endsWith('/api/player-stats'), timeout: 3000,
+    })
+    const diagnosticsAbort = pilot.waitForEvent('requestfailed', {
+      predicate: req => req.url().endsWith('/api/diagnostics'), timeout: 3000,
+    })
+
+    await editor.locator('#settings-form button[type=submit]').click()
+    await waitText(pilot, '#selected-stats', 'lookup is off')
+    await Promise.all([lookupAbort, diagnosticsAbort])
+    held.resolve()
+    expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(false)
+    expect(await pilot.locator('[name=diagnostics]').isChecked()).toBe(false)
+    await pilot.locator('#settings-skin label').filter({ hasText: 'USA' }).click()
+    await pilot.waitForFunction(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!).skin === 'usa')
+    expect(await pilot.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!)))
+      .toMatchObject({ player: 'Other pilot', playerStats: false, diagnostics: false })
+    await pilot.locator('#settings-form button[type=submit]').click()
+    chat.push({ id: 3, msg: 'Attack After(Plane)!', enemy: false })
+    await waitText(pilot, '#sighting-rows', 'After')
+    await pilot.waitForTimeout(5100)
+    expect(await pilot.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!)))
+      .toMatchObject({ player: 'Unsaved pilot', playerStats: false, diagnostics: false, skin: 'usa' })
+    expect(lookups).toEqual(['Pending'])
+    expect(batches).toHaveLength(1)
+    expect(batches[0]).toBe(pilot)
+  } finally {
+    held.resolve()
+    await context.close()
+  }
+}, 30000)
+
+test('cross-tab opt-out survives a concurrent skin change and immediate reload after save', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+
+  try {
+    const pilot = await context.newPage()
+    const editor = await context.newPage()
+
+    await context.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: { valid: false }, headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+
+    for (const page of [pilot, editor]) {
+      await page.goto(origin)
+      await page.locator('#open-settings').click()
+    }
+    await pilot.locator('[name=playerStats]').uncheck()
+    await Promise.all([
+      pilot.locator('#settings-form button[type=submit]').click(),
+      editor.locator('#settings-skin label').filter({ hasText: 'USA' }).click(),
+    ])
+    await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
+    await pilot.reload()
+    await pilot.locator('#open-settings').click()
+    expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(false)
+    await editor.locator('#cancel-settings').click()
+    await editor.waitForFunction(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!).skin === 'usa')
+    expect(await editor.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!)))
+      .toMatchObject({ skin: 'usa', playerStats: false })
+  } finally { await context.close() }
+}, 15000)
+
 test("squad sidebar popover is bounded, dismissible, and saves only its own preferences", async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   try {
@@ -74,6 +242,7 @@ test("squad sidebar popover is bounded, dismissible, and saves only its own pref
         await openSquad(page);
         await page.getByRole("button", { name: "Save squad preferences" }).focus();
         await page.keyboard.press("Enter");
+        await page.locator('#squad-popover').waitFor({ state: 'hidden' })
         expect(await page.locator("#squad-popover").evaluate(el => el.matches(":popover-open"))).toBe(false);
         expect(await page.locator("#open-squad").evaluate(el => document.activeElement === el)).toBe(true);
       }
@@ -96,11 +265,13 @@ test("squad sidebar popover is bounded, dismissible, and saves only its own pref
     expect(await page.locator('#squad-form [name=squad]').evaluate((el: HTMLInputElement) => el.validity.valid)).toBe(false);
     await page.locator('#squad-form [name=squad]').fill("Wing");
     await page.locator('#squad-form button[type=submit]').click();
+    await page.locator('#squad-popover').waitFor({ state: 'hidden' })
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem("wolfpack-v2-preferences")!))).toMatchObject({ player: "Pilot", playerStats: false, squad: "Wing", shareInstruments: false });
     expect(await page.locator("#publish-status").textContent()).toBe("Instrument sharing is off.");
     await page.locator("#open-settings").click();
     await page.locator('[name=player]').fill("Pilot two");
     await page.locator('#settings-form button[type=submit]').click();
+    await page.locator('#settings-dialog').waitFor({ state: 'hidden' })
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem("wolfpack-v2-preferences")!))).toMatchObject({ player: "Pilot two", playerStats: false, squad: "Wing", shareInstruments: false });
     await openSquad(page);
     await page.locator('#squad-form [name=squad]').fill("Dismissed");
@@ -189,7 +360,8 @@ test('settings skin applies immediately and keeps its aircraft cycle after reloa
       expect(await skins.getByRole('radio', { checked: true }).inputValue()).toBe(skin)
       expect(await settings.isVisible()).toBe(true)
       expect(await page.locator('html').getAttribute('data-skin')).toBe(skin === 'default' ? null : skin)
-      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences')!).skin)).toBe(skin)
+      await page.waitForFunction(expected =>
+        JSON.parse(localStorage.getItem('wolfpack-v2-preferences') ?? '{}').skin === expected, skin)
     }
     const closeSettings = () => page.getByRole('button', { name: 'Close settings' }).click()
     const print = async (previous?: string) => page.waitForFunction(old => {
@@ -839,7 +1011,7 @@ test("automatic game polling, reconnect and squad publishing remain independent"
   await openSquad(pilot);
   await pilot.locator('[name="shareInstruments"]').uncheck();
   await pilot.locator('#squad-form button[type="submit"]').click();
-  await pilot.waitForFunction(() => JSON.parse(localStorage.getItem("wolfpack-v2-preferences")!).shareInstruments === false);
+  await pilot.waitForFunction(() => JSON.parse(localStorage.getItem('wolfpack-v2-preferences') ?? '{}').shareInstruments === false)
   await viewer.waitForFunction(() => !document.querySelector("#squad-rows")?.textContent?.includes("321 km/h"));
   expect(await remoteAircraft.textContent()).toBe("—");
   expect(await ownAircraft.textContent()).toBe("p-51_mk1a_usaaf");
@@ -1058,6 +1230,7 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   await pilot.locator('#settings-form button[type="submit"]').click();
   expect(await pilot.locator("#selected-stats").textContent()).toContain("lookup is off");
   expect(await pilot.locator("#selected-reporter").textContent()).toContain("Scout");
+  await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
   await pilot.getByRole("button", { name: "Canniballistic" }).focus();
   await pilot.waitForTimeout(1200);
   expect(await pilot.evaluate(() => (document.activeElement as HTMLElement)?.textContent)).toBe("Canniballistic");
@@ -1207,7 +1380,7 @@ test('matching room details survive expiry in either arrival order but stay in t
       const socket = (window as any).sockets[0]
 
       socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({
-        type: 'welcome', selfId: 'me', members: [], kills: null,
+        type: 'welcome', selfId: 'me', members: [], kills: null, serverNow: Date.now(),
       }) }))
     })
 
@@ -1218,7 +1391,7 @@ test('matching room details survive expiry in either arrival order but stay in t
       }
 
       ;(window as any).sockets[0].dispatchEvent(new MessageEvent('message', {
-        data: JSON.stringify({ type: 'sighting', sighting }),
+        data: JSON.stringify({ type: 'sighting', sighting, observedAt: Date.now() }),
       }))
     }, { player, bare })
 
@@ -1247,6 +1420,192 @@ test('matching room details survive expiry in either arrival order but stay in t
     await context.close()
   }
 }, 30000)
+
+test('a changed invite waits for consent and malformed links never join the saved squad', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const a = await browser.newPage()
+  const b = await browser.newPage()
+  const c = await browser.newPage()
+
+  try {
+    for (const [page, player, skew] of [[a, 'Alpha', 0], [b, 'Bravo', -21_600_000], [c, 'Charlie', 21_600_000]] as const) {
+      await referenceFixtures(page.context())
+      await page.addInitScript(({ player, skew }) => {
+        const now = Date.now.bind(Date)
+
+        Date.now = () => now() + skew
+        localStorage.setItem('wolfpack-v2-preferences', JSON.stringify({ player, playerStats: false }))
+      }, { player, skew })
+      await page.route('http://127.0.0.1:8111/**', route => {
+        const path = new URL(route.request().url()).pathname
+        const json = path === '/gamechat' ? []
+          : path === '/state' && page === b ? { valid: true, 'IAS, km/h': 280, 'H, m': 1200 }
+          : { valid: false }
+
+        return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+      })
+    }
+    // Use the invite actually generated by each room, without comparing secrets in assertion logs.
+    const join = async (page: Page, url: string) => {
+      await page.goto(url)
+      await openSquad(page)
+      await page.locator('#enter').click()
+      await waitText(page, '#squad-status', 'Connected.')
+
+      return (await page.locator('#invite').getAttribute('href'))!
+    }
+    const first = await join(a, origin)
+    const second = await join(c, origin)
+
+    await join(b, first)
+    await waitText(a, '#squad-rows', '280 km/h')
+    await b.goto(second)
+    await waitText(b, '#squad-status', 'Still connected')
+    expect(await b.locator('#reconnect').isHidden()).toBe(true)
+    expect(await b.locator('#copy-invite').isHidden()).toBe(true)
+    expect(await c.locator('#squad-rows tr').count()).toBe(1)
+    await openSquad(b)
+    await b.locator('#leave').click()
+    await a.waitForFunction(() => document.querySelectorAll('#squad-rows tr').length === 1)
+    expect(await c.locator('#squad-rows tr').count()).toBe(1)
+    await b.locator('#enter').click()
+    await waitText(c, '#squad-rows', '280 km/h')
+    expect(await a.locator('#squad-rows tr').count()).toBe(1)
+    await b.locator('#leave').click()
+    await b.goto(first.slice(0, -1))
+    await b.reload()
+    await openSquad(b)
+    await waitText(b, '#squad-status', 'Invalid squad invite')
+    expect(await b.locator('#enter').isDisabled()).toBe(true)
+    await b.goto(first + '&room=bad')
+    await waitText(b, '#squad-status', 'Invalid squad invite')
+    expect(await b.locator('#enter').isDisabled()).toBe(true)
+    await b.goto(origin + '/#')
+    await waitText(b, '#squad-status', 'Saved squad ready')
+    await openSquad(b)
+    await b.locator('#enter').click()
+    await waitText(c, '#squad-rows', '280 km/h')
+    expect(await a.locator('#squad-rows tr').count()).toBe(1)
+
+    // A long sleep can advance the wall clock without advancing the monotonic clock.
+    await b.evaluate(() => {
+      const now = Date.now.bind(Date)
+
+      Date.now = () => now() + 30_000
+    })
+    await waitText(b, '#squad-status', 'Retrying')
+    await waitText(b, '#squad-status', 'Connected.')
+    await waitText(c, '#squad-rows', '280 km/h')
+    expect(await c.locator('#squad-rows tr').count()).toBe(2)
+    expect(await a.locator('#squad-rows tr').count()).toBe(1)
+  } finally {
+    await Promise.all([a.close(), b.close(), c.close()])
+  }
+}, 45000)
+
+test('replacing or invalidating an invite cancels a pending squad retry', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+
+  try {
+    await installFakeSquad(page)
+    await page.clock.install()
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: new URL(route.request().url()).pathname === '/gamechat' ? [] : { valid: false },
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+    await page.goto(origin)
+    await openSquad(page)
+
+    for (const [index, key] of ['a'.repeat(32), 'broken'].entries()) {
+      await page.locator('#enter').click()
+      await page.evaluate(() => {
+        const socket = (window as any).sockets.at(-1)
+        const welcome = { type: 'welcome', selfId: 'me', members: [], serverNow: Date.now() }
+
+        socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(welcome) }))
+        socket.dispatchEvent(new CloseEvent('close', { code: 1006 }))
+      })
+      await waitText(page, '#squad-status', 'Retrying')
+      await page.evaluate(key => { location.hash = 'room=' + key }, key)
+      await waitText(page, '#squad-status', index === 0 ? 'Disconnected' : 'Invalid squad invite')
+      await page.clock.fastForward(1500)
+      expect(await page.evaluate(() => (window as any).sockets.length)).toBe(index + 1)
+      expect(await page.locator('#reconnect').isHidden()).toBe(true)
+      expect(await page.locator('#enter').isDisabled()).toBe(index === 1)
+    }
+  } finally {
+    await page.close()
+  }
+}, 20000)
+
+test('the first delayed frame cannot revive instruments or reports and transit consumes their lifetime', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+
+  try {
+    await installFakeSquad(page)
+    await page.clock.install()
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: new URL(route.request().url()).pathname === '/gamechat' ? [] : { valid: false },
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+    await page.goto(origin)
+    await openSquad(page)
+    await page.locator('#enter').click()
+    const serverNow = await page.evaluate(() => {
+      const socket = (window as any).sockets[0]
+      const serverNow = Date.now() - 86_400_000
+      const members = [{ id: 'wing', name: 'Wing', sample: { iasKph: 999 } }]
+
+      socket.dispatchEvent(new Event('open'))
+      socket.dispatchEvent(new MessageEvent('message', {
+        data: JSON.stringify({ type: 'welcome', serverNow, selfId: 'me', members, kills: null }),
+      }))
+
+      return serverNow
+    })
+    // Model delivery of both frames from one send, with a room clock one day behind this viewer.
+    const deliver = (player: string, iasKph: number, observedAt?: number) =>
+      page.evaluate(({ player, iasKph, observedAt }) => {
+        const socket = (window as any).sockets[0]
+        const member = { id: 'wing', name: 'Wing', sample: { iasKph } }
+        const sighting = { player, aircraft: 'Plane', grid: 'D5', altitudeM: 4000, reporter: 'Wing' }
+
+        for (const data of [{ type: 'member', member, observedAt }, { type: 'sighting', sighting, observedAt }]) {
+          socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }))
+        }
+      }, { player, iasKph, observedAt })
+    const ias = page.locator('#squad-rows tr').filter({ hasText: 'Wing' }).locator('[data-label="IAS"]')
+
+    expect(await ias.innerText()).toContain('—')
+    await page.clock.fastForward(13_500)
+    await deliver('Delayed', 432, serverNow)
+    await deliver('Untimed', 333)
+    expect(await ias.innerText()).toContain('—')
+    expect(await page.locator('#sighting-rows tr').count()).toBe(0)
+    await deliver('Recent', 122, serverNow + 3500)
+    expect(await ias.innerText()).toContain('122 km/h')
+    expect(await page.locator('#sighting-rows').innerText()).toContain('10 sec ago')
+    await page.clock.fastForward(3000)
+    expect(await ias.innerText()).toContain('—')
+    await deliver('Fresh', 211, serverNow + 16_500)
+    expect(await ias.innerText()).toContain('211 km/h')
+    expect(await page.locator('#sighting-rows tr').count()).toBe(2)
+    // A second pilot's earlier observation arrives after the fresh report but inside the 12 s budget.
+    await page.evaluate(observedAt => {
+      const socket = (window as any).sockets[0]
+      const sighting = { player: 'Fresh', aircraft: 'Plane', grid: 'E6', altitudeM: 900, reporter: 'Other' }
+
+      socket.dispatchEvent(new MessageEvent('message', {
+        data: JSON.stringify({ type: 'sighting', sighting, observedAt }),
+      }))
+    }, serverNow + 9500)
+    expect(await page.locator('#sighting-rows tr').filter({ hasText: 'Fresh' }).innerText()).toContain('D5 · 4,000')
+  } finally {
+    await page.close()
+  }
+}, 20000)
 
 test("reconnect requires a successful join, survives connection loss and ignores old sockets", async () => {
   browser ??= await chromium.launch({
@@ -1749,13 +2108,184 @@ test("room relays enriched sightings, own HUD counts, live climb and aircraft re
   } finally { await context.close(); await instance.close(); }
 }, 60000);
 
-test("prejoin and retry-backfill sightings remain local while later live calls relay", async () => {
+test('only calls observed entirely within one joined chat session can reach the room', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+
+  try {
+    const pilot = await context.newPage()
+    const sent: string[] = []
+    const calls = [{ id: 1, msg: 'baseline' }]
+
+    pilot.on('websocket', ws => {
+      if (new URL(ws.url()).pathname !== '/api/squad') return
+      ws.on('framesent', frame => {
+        const packet = JSON.parse(String(frame.payload))
+
+        if (packet.type === 'sighting') sent.push(packet.sighting.player)
+      })
+    })
+    await pilot.addInitScript(() =>
+      localStorage.setItem('wolfpack-v2-preferences', JSON.stringify({ player: 'Pilot', playerStats: false })))
+    await pilot.route('http://127.0.0.1:8111/**', async route => {
+      const url = new URL(route.request().url())
+      const json = url.pathname === '/gamechat' ? calls.slice() : { valid: false }
+
+      if (url.searchParams.get('lastId') === '2') {
+        held.resolve()
+        await release.promise
+      }
+      await route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await pilot.goto(origin)
+    await waitText(pilot, '#sighting-empty', 'Waiting for a new English')
+    calls.push({ id: 2, msg: 'Attack PreJoin(Plane)!' })
+    await openSquad(pilot)
+    await pilot.locator('#enter').click()
+    await waitText(pilot, '#squad-status', 'Connected.')
+    await waitText(pilot, '#sighting-rows', 'PreJoin')
+    const firstInvite = await pilot.locator('#invite').getAttribute('href')
+
+    calls.push({ id: 3, msg: 'Attack InFlight(Plane)!' })
+    await held.promise
+    calls.push({ id: 4, msg: 'Attack BetweenPolls(Plane)!' })
+    await pilot.locator('#leave').click()
+    await pilot.locator('#forget').click()
+    await pilot.locator('#enter').click()
+    await waitText(pilot, '#squad-status', 'Connected.')
+    expect(await pilot.locator('#invite').getAttribute('href') !== firstInvite).toBe(true)
+    release.resolve()
+    await waitText(pilot, '#sighting-rows', 'BetweenPolls')
+    expect(await pilot.locator('#sighting-rows').textContent()).toContain('InFlight')
+    calls.push({ id: 5, msg: 'Attack Current(Plane)!' })
+    await waitText(pilot, '#sighting-rows', 'Current')
+    expect(sent).toEqual(['Current'])
+  } finally {
+    release.resolve()
+    await context.close()
+  }
+}, 20000)
+
+test('a new map cancels pending chat and baselines reused IDs before lookup', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+  const release = Promise.withResolvers<void>()
+
+  try {
+    const page = await context.newPage()
+    const profiles: string[] = []
+    let generation = 1
+    const next = [{ id: 1, msg: 'Attack Buffered(Plane)!' }]
+
+    await page.route('**/api/player-stats', route => {
+      profiles.push(route.request().postDataJSON().nickname)
+
+      return route.fulfill({ json: { modes: [] } })
+    })
+    await page.route('http://127.0.0.1:8111/**', async route => {
+      const url = new URL(route.request().url())
+      const headers = { 'Access-Control-Allow-Origin': '*' }
+
+      if (url.pathname === '/map.img') return route.fulfill({ contentType: 'image/png', body: image, headers })
+      if (url.pathname === '/gamechat') {
+        const cursor = Number(url.searchParams.get('lastId'))
+
+        if (generation === 1 && cursor === 50) {
+          generation = 2
+          await release.promise
+          await route.fulfill({ json: [{ id: 51, msg: 'Attack PriorMap(Plane)!' }], headers }).catch(() => {})
+
+          return
+        }
+
+        return route.fulfill({ json: generation === 1 ? [{ id: 50, msg: 'baseline' }] : next.filter(m => m.id > cursor), headers })
+      }
+      const json = url.pathname === '/map_info.json' ? { map_generation: generation }
+        : url.pathname === '/map_obj.json' ? [] : { valid: false }
+
+      await route.fulfill({ json, headers })
+    })
+    await page.goto(origin)
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#live-map')?.src.endsWith('?gen=2'))
+    release.resolve()
+    await waitText(page, '#sighting-empty', 'Waiting for a new English')
+    next.push({ id: 2, msg: 'Attack NewFlight(Plane)!' })
+    await waitText(page, '#sighting-rows', 'NewFlight')
+    await waitText(page, '#selected-stats', 'No reported battles')
+    expect(await page.locator('#sighting-rows tr').count()).toBe(1)
+    expect(profiles).toEqual(['NewFlight'])
+  } finally {
+    release.resolve()
+    await context.close()
+  }
+}, 20000)
+
+test('a long pause during or between chat reads skips undated calls before resuming lookups', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+
+  try {
+    const pilot = await context.newPage()
+    const profiles: string[] = []
+    const calls = [{ id: 1, msg: 'baseline' }]
+
+    // Shift wall time without advancing browser timers, as on platforms that pause the monotonic clock during sleep.
+    const sleep = () => pilot.evaluate(() => {
+      const now = Date.now.bind(Date)
+
+      Date.now = () => now() + 128_000
+    })
+
+    await pilot.route('**/api/player-stats', route => {
+      profiles.push(route.request().postDataJSON().nickname)
+
+      return route.fulfill({ json: { modes: [] } })
+    })
+    await pilot.route('http://127.0.0.1:8111/**', async route => {
+      const url = new URL(route.request().url())
+      const headers = { 'Access-Control-Allow-Origin': '*' }
+
+      if (url.pathname !== '/gamechat') return route.fulfill({ json: { valid: false }, headers })
+      const json = calls.filter(m => m.id > Number(url.searchParams.get('lastId')))
+
+      if (calls.length === 1) {
+        await sleep()
+        calls.push({ id: 2, msg: 'Attack DuringRead(Plane)!' })
+      }
+
+      return route.fulfill({ json, headers })
+    })
+    await pilot.goto(origin)
+    await pilot.waitForRequest('**/gamechat?lastId=2', { timeout: 9000 })
+    await sleep()
+    calls.push({ id: 3, msg: 'Attack BetweenReads(Plane)!' })
+    await pilot.waitForRequest('**/gamechat?lastId=3', { timeout: 9000 })
+    calls.push({ id: 4, msg: 'Attack Resumed(Plane)!' })
+    await waitText(pilot, '#sighting-rows', 'Resumed')
+    await waitText(pilot, '#selected-stats', 'No reported battles')
+    expect(await pilot.locator('#sighting-rows tr').count()).toBe(1)
+    expect(profiles).toEqual(['Resumed'])
+  } finally {
+    await context.close()
+  }
+}, 25000)
+
+test('prejoin sightings stay local, recovery skips old calls and fresh calls relay', async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await instance.newContext();
   try {
     const pilot = await context.newPage(), viewer = await context.newPage();
-    for (const [page, player] of [[pilot, "Pilot"], [viewer, "Viewer"]] as const) {
-      await page.addInitScript(name => localStorage.setItem("wolfpack-v2-preferences", JSON.stringify({ player: name, playerStats: false })), player);
+    const profiles: string[] = []
+
+    await context.route('**/api/player-stats', route => {
+      profiles.push(route.request().postDataJSON().nickname)
+
+      return route.fulfill({ json: { modes: [] } })
+    })
+    for (const [page, player] of [[pilot, 'Pilot'], [viewer, 'Viewer']] as const) {
+      await page.addInitScript(name => localStorage.setItem('wolfpack-v2-preferences', JSON.stringify({ player: name })), player)
     }
     await referenceFixtures(context);
     let fail = false;
@@ -1778,9 +2308,18 @@ test("prejoin and retry-backfill sightings remain local while later live calls r
     await openSquad(viewer); await viewer.locator("#enter").click(); await waitText(viewer, "#squad-status", "Connected.");
     fail = true; await waitText(pilot, "#sighting-empty", "retrying");
     messages.push({ id: 3, msg: "Attack Backfill(Plane)! [D4, alt. 3000 m]", sender: "Scout", enemy: false });
-    fail = false; await waitText(pilot, "#sighting-rows", "Backfill");
-    messages.push({ id: 4, msg: "Attack Live(Plane)! [D4]", sender: "Scout", enemy: false });
+    fail = false
+    await pilot.waitForFunction(() => document.querySelector<HTMLElement>('#sighting-empty')?.hidden)
+    expect(await pilot.locator('#sighting-rows').textContent()).not.toContain('Backfill')
+    // A sleeping tab can resume without a failed HTTP request. The game supplies no call timestamps.
+    await pilot.evaluate(() => document.dispatchEvent(new Event('freeze')))
+    messages.push({ id: 4, msg: 'Attack Sleeping(Plane)! [D4]', sender: 'Scout', enemy: false })
+    await pilot.waitForRequest('**/gamechat?lastId=4', { timeout: 9000 })
+    expect(await pilot.locator('#sighting-rows').textContent()).not.toContain('Sleeping')
+    messages.push({ id: 5, msg: 'Attack Live(Plane)! [D4]', sender: 'Scout', enemy: false })
     await waitText(viewer, "#sighting-rows", "Live");
+    expect(profiles).toEqual(['PreJoin', 'Live'])
+    expect(sent.join(' ')).not.toContain('Sleeping')
     expect(await viewer.locator("#sighting-rows").textContent()).not.toContain("PreJoin");
     expect(await viewer.locator("#sighting-rows").textContent()).not.toContain("Backfill");
     expect(sent.join(" ")).not.toContain("Backfill");
@@ -1847,6 +2386,7 @@ test("sighting diagnostics are opt-in, omit non-callouts and never send the room
     expect(await pilot.locator('[name="diagnostics"]').isChecked()).toBe(false);
     await pilot.locator('[name="diagnostics"]').check();
     await pilot.locator('#settings-form button[type="submit"]').click();
+    await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
     expect(await pilot.evaluate(() => JSON.parse(localStorage.getItem("wolfpack-v2-preferences")!).diagnostics)).toBe(true);
     pilotChat.push(
       { id: 4, msg: "hello-diagnostic-marker", sender: "Scout", enemy: false, mode: "Team" },

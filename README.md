@@ -22,6 +22,11 @@ install and no account to create.
    that remembered squad. Friends don’t need to run War Thunder or approve game
    access just to watch.
 
+Opening another invite in the same tab keeps you in your current squad.
+Select **Leave squad**, then **Join squad** to accept the new invite. A broken
+invite blocks joining. Open the complete link or remove the invite from the
+address to use your remembered squad.
+
 If your instruments don’t show up, check that the game is running and that your
 browser allows local network access for Wolf Pack. Select **Reconnect** if you’ve
 joined a squad, or reload the page if you haven’t. If a joined squad loses its
@@ -50,13 +55,18 @@ Your flight instruments are shared by default when you’re connected to both th
 game and a squad. To keep them to yourself, open **Squad**, turn
 off **Share flight instruments with squad**, and select **Save squad preferences**.
 
-While joined, supported fresh friendly radio calls automatically share only the
+Shared readings and radio calls include an observation time. Wolf Pack skips
+updates that arrive at least 12 seconds late or have no usable time. If one
+pilot’s readings are missing after an update, have everyone reload and rejoin.
+
+While joined, supported fresh friendly radio calls automatically share the
 parsed target, aircraft, grid, altitude and game-reported caller. Caller names
 are not authenticated. Squad-only sightings expire after two minutes. When your
 game and a squadmate report the same call within eight seconds, the dashboard
 keeps the missing grid or altitude with your local sighting until you leave the
-squad or the sighting changes. Buffered chat,
-already-observed prejoin sightings, and retry recovery backfill are not replayed.
+squad or the sighting changes. Calls that may predate joining or switching
+squads stay off the squad feed. After a map change, a chat outage or a long
+pause, Wolf Pack skips buffered calls because the game gives no time for them.
 The instrument toggle does not control this sharing.
 Raw chat and HUD messages, map and anonymous aircraft positions stay local, except for the optional sighting diagnostics below.
 
@@ -78,6 +88,8 @@ Markers have no names and are not linked to sightings. Sightings come from some
 in-game radio calls; they aren’t live player markers. By default, Wolf Pack sends locally observed target
 names from those calls to ThunderSkill for public stats. You can turn off
 **Look up public player stats** in **Settings**.
+Turning off instrument sharing, player lookups or diagnostics stops that activity
+in all open Wolf Pack tabs in the same browser profile.
 
 **Send sighting diagnostics** is off by default in **Settings**. Turning it on
 sends only target callout lines, their game sender, parse results and squad

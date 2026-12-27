@@ -24,9 +24,38 @@ const text = (selector: string, value: string) => { const el = $(selector); if (
 const visible = (selector: string, show: boolean) => { $<HTMLElement>(selector).hidden = !show; };
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const storageKey = "wolfpack-v2-preferences";
-let prefs = { ...defaults };
-try { prefs = preferences(JSON.parse(localStorage.getItem(storageKey) ?? "{}")); } catch { /* storage is optional */ }
-function savePrefs(): void { try { localStorage.setItem(storageKey, JSON.stringify(prefs)); } catch { /* storage is optional */ } }
+
+// Ignore damaged records without preventing the dashboard from starting.
+function parsePrefs(value: string | null): Preferences {
+  try { return preferences(JSON.parse(value ?? '{}')) } catch { return { ...defaults } }
+}
+
+// Keep settings usable in browsers that deny persistent storage.
+function loadPrefs(): Preferences {
+  try { return parsePrefs(localStorage.getItem(storageKey)) } catch { return { ...defaults } }
+}
+
+let prefs = loadPrefs()
+
+// Apply changes locally now. Serialize the read/merge/write so concurrent saves in other tabs
+// cannot replace a newer opt-out with the unchanged settings of an older form.
+async function savePrefs(candidate: Partial<Preferences>): Promise<void> {
+  const next = preferences({ ...prefs, ...candidate })
+  const fields = (Object.keys(candidate) as (keyof Preferences)[]).filter(key => next[key] !== prefs[key])
+
+  prefs = next
+
+  // Read inside the lock, preserving settings that belong to other tabs or drafts.
+  const write = () => {
+    const latest = loadPrefs()
+    const changes = Object.fromEntries(fields.map(key => [key, next[key]]))
+
+    try { localStorage.setItem(storageKey, JSON.stringify({ ...latest, ...changes })) } catch { /* Optional storage. */ }
+  }
+
+  if (navigator.locks) await navigator.locks.request(storageKey, write).catch(write)
+  else write()
+}
 const squadStorageKey = "wolfpack-v2-squad";
 // Remember only the last joined squad for an explicit rejoin. Storage is
 // optional, and a saved value counts only when it is a well-formed room key.
@@ -34,16 +63,14 @@ function loadSavedRoom(): string | null { try { const key = localStorage.getItem
 let savedRoom = loadSavedRoom();
 function saveSavedRoom(key: string): void { savedRoom = key; try { localStorage.setItem(squadStorageKey, key); } catch { /* storage is optional */ } }
 function clearSavedRoom(): void { savedRoom = null; try { localStorage.removeItem(squadStorageKey); } catch { /* storage is optional */ } }
-let roomKey = inviteKey() ?? savedRoom;
 // An invite alone is not a request to join. Keep the requested key through
 // failures, but clear it on explicit leave.
 let requestedRoom: string | null = null;
-let connectingSquad = false;
 let squad: ReturnType<typeof connectSquad> | undefined;
 let generation = 0;
 let stopFeed: (() => void) | undefined;
 let stopMap: (() => void) | undefined;
-let stopChat: (() => void) | undefined;
+let chat: ReturnType<typeof watchChat> | undefined
 let stopHud: (() => void) | undefined;
 let hudAvailable = false;
 let hudCounts: ReadonlyMap<string, number> = new Map();
@@ -56,7 +83,8 @@ let enrichedLocals = new WeakMap<Sighting, Sighting>()
 let roomKills: number | null | undefined;
 let combatAdvertised: boolean | null = null;
 let selectedKey: string | null = null;
-let knownMap: number | null = null;
+// An explicitly invalid map is a boundary. Absent metadata alone is not.
+let knownMap: number | 'invalid' | null = null
 let mapAt = 0;
 let mapGeneration: number | null = null;
 let suppliedMapName: string | null = null
@@ -65,11 +93,12 @@ let contacts: Contact[] | null = null;
 let contactsAt = 0;
 let contactsStatus: "waiting" | "unavailable" | "ready" = "waiting";
 let own: Telemetry | null = null;
-let ownAt = 0;
+let ownAt = 0
+let ownWallAt = 0
 let published = false;
 let selfId: string | undefined;
 let histories = emptyHistories();
-const members = new Map<string, { member: Member; seenAt: number }>();
+const members = new Map<string, { member: Member; seenAt: number; wallAt: number }>()
 const enter = $<HTMLButtonElement>("#enter");
 const leave = $<HTMLButtonElement>("#leave");
 const forget = $<HTMLButtonElement>("#forget");
@@ -258,18 +287,29 @@ function addReport(store: Map<string, Sighting>, report: Sighting): void {
 }
 function clearReports(): void { diagnostics.record({ type: "status", clear: "map-reset" }); altitudeDrops.clear(); profiles.clear(); localReports.clear(); roomReports.clear(); selectedKey = null; rebuildReports(); }
 function clearLocalReports(): void { diagnostics.record({ type: "status", clear: "local-reset" }); altitudeDrops.clear(); profiles.clear(); localReports.clear(); selectedKey = null; rebuildReports(); }
-function remember(member: Member): void { members.set(member.id, { member, seenAt: performance.now() }); }
-function roomMessage(message: ServerMessage): void {
+// Include time already spent in transit. Some browsers pause performance.now() during system sleep.
+function remember(member: Member, ageMs = 0): void {
+  members.set(member.id, { member, seenAt: performance.now() - ageMs, wallAt: Date.now() - ageMs })
+}
+
+// Merge only the samples and reports whose observation times the current socket could bound.
+function roomMessage(message: ServerMessage, ageMs: number): void {
   // Welcome snapshots contain no sample timestamp. Wait for a fresh update
   // instead of presenting a potentially almost-expired snapshot as current.
   if (message.type === "welcome") { members.clear(); selfId = message.selfId; roomKills = message.kills; combatAdvertised = Object.hasOwn(message, "kills"); diagnostics.record({ type: "status", combat: combatAdvertised }); for (const member of message.members) remember({ ...member, sample: null }); renderReports(); }
-  else if (message.type === "member") remember(message.member);
+  else if (message.type === 'member') remember(message.member, ageMs)
   else if (message.type === "left") members.delete(message.id);
   else if (message.type === "kills") { roomKills = message.kills; renderKillCount(); return; }
   else if (message.type === "sighting") {
-    const s = message.sighting;
-    diagnostics.record({ type: "room-sighting", ...s });
-    addReport(roomReports, { ...s, key: s.player.toLocaleLowerCase(), receivedAt: Date.now() });
+    const s = message.sighting
+    const key = s.player.toLocaleLowerCase()
+    const report = { ...s, key, receivedAt: Date.now() - ageMs }
+    const previous = roomReports.get(key)
+
+    diagnostics.record({ type: 'room-sighting', ...s })
+    // Different pilots can observe calls in a different order from the relay. Preserve the newest call.
+    if (previous && previous.receivedAt > report.receivedAt) roomReports.set(key, mergedReport(report, previous))
+    else addReport(roomReports, report)
     rebuildReports();
     return;
   }
@@ -286,8 +326,10 @@ function renderPublishing(): void {
     : "Sharing starts when the game and squad are connected.");
 }
 function syncPublishing(): void {
-  const current = !!selfId && prefs.shareInstruments ? own : null;
-  if (current) { squad?.publish(current); published = true; }
+  const ageMs = Math.max(performance.now() - ownAt, Date.now() - ownWallAt)
+  const current = selfId && prefs.shareInstruments && ageMs < SAMPLE_LIFETIME_MS ? own : null
+
+  if (current) { squad?.publish(current, ageMs); published = true }
   else if (published) { squad?.publish(null); published = false; }
   renderPublishing();
 }
@@ -499,7 +541,11 @@ function stopGame(): void {
   stopKills();
   stopFeed?.(); stopFeed = undefined;
   stopMap?.(); stopMap = undefined;
-  stopChat?.(); stopChat = undefined; chatStatus = "disconnected"; diagnostics.record({ type: "status", chat: "disconnected" }); knownMap = null;
+  chat?.stop()
+  chat = undefined
+  chatStatus = 'disconnected'
+  diagnostics.record({ type: 'status', chat: 'disconnected' })
+  knownMap = null
   clearLocalReports();
   own = null; ownAt = 0; histories = emptyHistories(); syncPublishing();
   clearMap("Connecting to the local game map…");
@@ -510,62 +556,119 @@ function stopGame(): void {
 function disconnect(message = "Disconnected from squad."): void {
   enrichedLocals = new WeakMap()
   diagnostics.record({ type: "status", squad: "disconnected" }); diagnostics.setRoom(requestedRoom);
-  generation++; connectingSquad = false; const old = squad; squad = undefined; selfId = undefined; members.clear(); published = false; roomKills = undefined; combatAdvertised = null; roomReports.clear(); old?.close(); rebuildReports();
+  generation++
+  const old = squad
+
+  squad = undefined
+  selfId = undefined
+  members.clear()
+  published = false
+  roomKills = undefined
+  combatAdvertised = null
+  roomReports.clear()
+  old?.close()
+  rebuildReports()
   connection("squad", "disconnected", "Disconnected");
   enter.disabled = false; leave.disabled = !requestedRoom;
   visible("#invite", false); visible("#copy-invite", false); visible("#forget", !!savedRoom); text("#squad-status", message); renderPublishing(); renderSquad();
 }
+// An explicitly supplied invite must never fall back to a different requested or remembered room.
+function inviteChanged(): boolean {
+  const key = inviteKey()
+
+  return requestedRoom !== null && key !== undefined && key !== requestedRoom
+}
+
+// Drop the old destination and cancel its socket callbacks before offering a new explicit join.
+function leaveSquad(): void {
+  requestedRoom = null
+  visible('#reconnect', false)
+  disconnect()
+  updateInviteAction('Disconnected from squad.')
+}
+
 // Retry a transient loss once per explicit join. A new connection, leave or forgotten room cancels the pending retry.
 function joinRequested(retry = false): void {
-  if (!requestedRoom || squad) return;
+  if (!requestedRoom || squad) return
+  if (inviteChanged()) return leaveSquad()
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   const key = requestedRoom, token = ++generation;
   diagnostics.setRoom(key);
-  connectingSquad = true; visible("#forget", false);
+  visible('#forget', false)
   try {
-    squad = connectSquad({ roomKey: key, name: prefs.player, onStatus(status, closeCode) {
-      if (token !== generation) return;
-      if (status === "connecting") { diagnostics.record({ type: "status", squad: "connecting" }); connection("squad", "pending", "Connecting"); enter.disabled = true; leave.disabled = false; visible("#forget", false); text("#squad-status", "Connecting to squad…"); }
-      else if (status === "joined") { diagnostics.record({ type: "status", squad: "joined" }); connectingSquad = false; saveSavedRoom(key); connection("squad", "connected", "Connected"); roomKey = key; invite.href = inviteUrl(key).href; visible("#reconnect", true); visible("#invite", true); visible("#copy-invite", true); visible("#forget", false); enter.textContent = "Rejoin squad"; text("#squad-status", "Connected. Share the private invite only with squadmates."); }
-      else if (!retry && selfId && closeCode !== undefined && [1006, 1011, 1012, 1013].includes(closeCode)) {
-        disconnect('Squad disconnected. Retrying in one second…')
-        const pending = generation
+    squad = connectSquad({
+      roomKey: key,
+      name: prefs.player,
+      // A changed invite cancels unfinished joins and retries but never initiates a switch.
+      onStatus(status, closeCode) {
+        if (token !== generation) return
+        if (inviteChanged()) return leaveSquad()
+        if (status === 'connecting') {
+          diagnostics.record({ type: 'status', squad: 'connecting' })
+          connection('squad', 'pending', 'Connecting')
+          enter.disabled = true
+          leave.disabled = false
+          text('#squad-status', 'Connecting to squad…')
+        } else if (status === 'joined') {
+          diagnostics.record({ type: 'status', squad: 'joined' })
+          saveSavedRoom(key)
+          connection('squad', 'connected', 'Connected')
+          invite.href = inviteUrl(key).href
+          visible('#reconnect', true)
+          visible('#invite', true)
+          visible('#copy-invite', true)
+          enter.textContent = 'Rejoin squad'
+          text('#squad-status', 'Connected. Share the private invite only with squadmates.')
+        } else if (!retry && selfId && closeCode !== undefined && [1006, 1011, 1012, 1013, 4000].includes(closeCode)) {
+          disconnect('Squad disconnected. Retrying in one second…')
+          const pending = generation
 
-        setTimeout(() => {
-          if (generation === pending && requestedRoom === key) joinRequested(true)
-        }, 1000)
-      } else disconnect('Squad disconnected. Select Rejoin squad to retry.')
-    }, onMessage(message) { if (token === generation) { roomMessage(message); if (message.type === "welcome") { syncPublishing(); syncKills(); } } } });
+          setTimeout(() => {
+            if (generation === pending && requestedRoom === key) joinRequested(true)
+          }, 1000)
+        } else disconnect('Squad disconnected. Select Rejoin squad to retry.')
+      },
+      // Ignore frames from replaced sockets, including an old welcome.
+      onMessage(message, ageMs) {
+        if (token !== generation) return
+        roomMessage(message, ageMs)
+        if (message.type === 'welcome') {
+          chat?.joined()
+          syncPublishing()
+          syncKills()
+        }
+      },
+    })
   } catch { disconnect("Could not connect. Check the player name and invite, then retry."); }
 }
 enter.addEventListener("click", () => {
-  if (squad) return;
+  const key = inviteKey()
+
+  if (squad) return
+  if (inviteChanged()) return leaveSquad()
+  if (key === null) return updateInviteAction()
   if (!displayName(prefs.player)) { text("#squad-status", "Set a valid player name in Settings first."); return; }
   $("#open-squad span").textContent = "Squad";
-  requestedRoom = requestedRoom ?? roomKey ?? createRoomKey();
-  roomKey = requestedRoom;
+  requestedRoom = key ?? requestedRoom ?? savedRoom ?? createRoomKey()
   enter.textContent = "Rejoin squad";
   joinRequested();
 });
-leave.addEventListener("click", () => { requestedRoom = null; visible("#reconnect", false); disconnect(); });
+leave.addEventListener('click', leaveSquad)
 forget.addEventListener("click", () => {
   const forgotten = savedRoom;
   clearSavedRoom(); requestedRoom = null; visible("#reconnect", false); diagnostics.setRoom(null); leave.disabled = true;
   if (forgotten && inviteKey() === forgotten) { const url = new URL(location.href); url.hash = ""; history.replaceState(null, "", `${url.pathname}${url.search}`); }
-  roomKey = inviteKey() ?? savedRoom;
-  updateInviteAction();
-  text("#squad-status", "Saved squad forgotten.");
+  updateInviteAction('Saved squad forgotten.')
 });
 $("#copy-invite").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(invite.href); text("#squad-status", "Invite copied. Share it privately."); }
   catch { text("#squad-status", "Copy unavailable. Use the invite link instead."); }
 });
-function startGame(): void {
-  connection("game", "pending", "Connecting");
-  text("#feed-status", "Connecting to the local game. Allow loopback access if prompted."); visible("#feed-status", true);
-  text("#map-status", "Connecting to the local game map…");
+// A map change can restart chat IDs. Cancel old requests before taking a new baseline.
+function startChat(): void {
+  chat?.stop()
   chatStatus = "connecting"; diagnostics.record({ type: "status", chat: "connecting" }); renderReports();
-  stopChat = watchChat(update => {
+  chat = watchChat(() => selfId ? generation : undefined, update => {
     const statusChanged = chatStatus !== update.status;
     chatStatus = update.status;
     if (statusChanged) diagnostics.record({ type: "status", chat: update.status });
@@ -588,8 +691,19 @@ function startGame(): void {
     }
     if (statusChanged || reportsChanged || update.reset) rebuildReports();
   });
+}
+
+// Start the independent local feeds even if no map or squad is available.
+function startGame(): void {
+  connection("game", "pending", "Connecting");
+  text("#feed-status", "Connecting to the local game. Allow loopback access if prompted."); visible("#feed-status", true);
+  text("#map-status", "Connecting to the local game map…");
+  startChat()
   stopFeed = watchTelemetry(update => {
-    own = update.sample; ownAt = own ? performance.now() : 0; syncPublishing();
+    own = update.sample
+    ownAt = performance.now()
+    ownWallAt = Date.now()
+    syncPublishing()
     connection("game", update.status === "live" || update.status === "waiting" ? "connected" : "disconnected", update.status === "live" ? "Connected" : update.status === "waiting" ? "Connected; instruments unavailable" : update.status === "denied" ? "Loopback access denied" : "Unreachable; retrying");
     if (own) addHistory(histories, own); else histories = emptyHistories();
     if (selfId && members.has(selfId)) remember({ ...members.get(selfId)!.member, sample: own });
@@ -611,7 +725,13 @@ function startGame(): void {
   });
   stopMap = watchMap(update => {
     if (update.status !== "ready") {
-      if (update.status === "invalid" && knownMap !== null) { clearReports(); knownMap = null; }
+      if (update.status === 'invalid' && knownMap !== 'invalid') {
+        if (knownMap !== null) {
+          clearReports()
+          startChat()
+        }
+        knownMap = 'invalid'
+      }
       if (stopHud) stopKills();
       clearMap(update.status === 'waiting' || update.status === 'invalid'
         ? 'Game map unavailable; waiting for a valid map.'
@@ -620,7 +740,10 @@ function startGame(): void {
       return
     }
     if (knownMap !== update.generation || !stopHud) {
-      if (knownMap !== null && knownMap !== update.generation) clearReports();
+      if (knownMap !== null && knownMap !== update.generation) {
+        clearReports()
+        startChat()
+      }
       stopKills(); knownMap = update.generation;
       stopHud = watchHud(update => { hudAvailable = update.available; hudCounts = update.counts; syncKills(); renderKillCount(); });
     }
@@ -648,6 +771,7 @@ function startGame(): void {
   });
 }
 $("#reconnect").addEventListener("click", () => {
+  if (inviteChanged()) return
   stopGame();
   startGame();
   if (requestedRoom) { disconnect("Reconnecting to squad…"); joinRequested(); }
@@ -666,10 +790,9 @@ const saveFields = ["player", ...Object.keys(choices).filter(name => name !== "s
 
 $('#settings-skin').addEventListener('change', () => {
   // Save only the skin; leave the rest of the open form as an unsaved draft.
-  prefs = preferences({ ...prefs, skin: skinField.value });
+  void savePrefs({ skin: skinField.value as Skin })
   skinField.value = prefs.skin;
   applySkin(prefs.skin);
-  savePrefs();
 });
 function section(name: string): void {
   for (const id of ["configuration", "display"]) { visible(`#${id}`, id === name); $(`[data-section="${id}"]`).setAttribute("aria-pressed", String(id === name)); }
@@ -684,47 +807,108 @@ $("#open-settings").addEventListener("click", () => {
 document.querySelectorAll<HTMLButtonElement>("[data-section]").forEach(button => button.addEventListener("click", () => section(button.dataset.section!)));
 $("#close-settings").addEventListener("click", () => dialog.close());
 $("#cancel-settings").addEventListener("click", () => dialog.close());
-form.addEventListener("submit", event => {
+form.addEventListener('submit', async event => {
   event.preventDefault();
   const player = field("player");
   player.setCustomValidity(displayName(player.value) ? "" : "Enter a name of up to 32 characters without control characters.");
   if (!player.checkValidity()) { section("configuration"); player.reportValidity(); return; }
   const candidate = Object.fromEntries(saveFields.map(name => [name, field(name).value]));
-  prefs = preferences({ ...prefs, ...candidate, playerStats: (field("playerStats") as HTMLInputElement).checked, diagnostics: (field("diagnostics") as HTMLInputElement).checked }); if (!prefs.playerStats) profiles.clear(); diagnostics.setEnabled(prefs.diagnostics); if (!prefs.diagnostics) altitudeDrops.clear(); diagnostics.setPlayer(prefs.player); savePrefs(); dialog.close(); syncPublishing();
+  const saved = savePrefs({
+    ...candidate,
+    playerStats: privacyFields.playerStats.checked,
+    diagnostics: privacyFields.diagnostics.checked,
+  })
+
+  applyPrivacy()
+  diagnostics.setPlayer(prefs.player)
+  syncPublishing()
   renderInstruments(); renderSquad(); renderReports();
-  if (squad) text("#squad-status", "Preferences saved. Player name changes apply on rejoin.");
+  await saved
+  dialog.close()
+  if (squad && !inviteChanged()) text('#squad-status', 'Preferences saved. Player name changes apply on rejoin.')
 });
 const squadPopover = $("#squad-popover");
 const squadForm = $<HTMLFormElement>("#squad-form");
 const squadName = squadForm.elements.namedItem("squad") as HTMLInputElement;
 const squadSharing = squadForm.elements.namedItem("shareInstruments") as HTMLInputElement;
+const privacyFields = {
+  shareInstruments: squadSharing,
+  playerStats: field('playerStats') as HTMLInputElement,
+  diagnostics: field('diagnostics') as HTMLInputElement,
+}
+
+// Forget pending work and cached data when the pilot withdraws permission.
+function applyPrivacy(): void {
+  if (!prefs.playerStats) profiles.clear()
+  diagnostics.setEnabled(prefs.diagnostics)
+  if (!prefs.diagnostics) altitudeDrops.clear()
+}
+
+// Only propagate revocations. A remote opt-in must never start sending data from this tab.
+// Reset a stale open checkbox too, without discarding unrelated edits or a fresh opt-in draft.
+window.addEventListener('storage', event => {
+  if (event.storageArea !== localStorage || (event.key !== storageKey && event.key !== null)) return
+  const previous = parsePrefs(event.oldValue)
+  const saved = parsePrefs(event.newValue)
+  let changed = false
+
+  for (const key of Object.keys(privacyFields) as (keyof typeof privacyFields)[]) {
+    if (saved[key] || (!prefs[key] && !previous[key])) continue
+    prefs[key] = false
+    privacyFields[key].checked = false
+    changed = true
+  }
+  if (!changed) return
+  applyPrivacy()
+  if (!prefs.shareInstruments) syncPublishing()
+  updateSelection()
+})
 squadName.addEventListener("input", () => squadName.setCustomValidity(""));
 squadPopover.addEventListener("beforetoggle", event => {
   if ((event as ToggleEvent).newState === "open") {
     squadName.value = prefs.squad; squadName.setCustomValidity(""); squadSharing.checked = prefs.shareInstruments;
   }
 });
-squadForm.addEventListener("submit", event => {
+squadForm.addEventListener('submit', async event => {
   event.preventDefault();
   squadName.setCustomValidity(displayName(squadName.value) ? "" : "Enter a name of up to 32 characters without control characters.");
   if (!squadName.reportValidity()) return;
-  prefs = preferences({ ...prefs, squad: squadName.value, shareInstruments: squadSharing.checked });
-  savePrefs(); syncPublishing(); squadPopover.hidePopover();
+  const saved = savePrefs({ squad: squadName.value, shareInstruments: squadSharing.checked })
+
+  syncPublishing()
+  await saved
+  squadPopover.hidePopover()
 });
-function updateInviteAction(): void {
-  enter.textContent = roomKey ? "Join squad" : "Create squad";
-  $("#open-squad span").textContent = roomKey ? "Join squad" : "Squad";
-  visible("#forget", !squad && !connectingSquad && !!savedRoom);
+// Only an absent room parameter may offer the saved squad or create a new one.
+function updateInviteAction(message?: string): void {
+  const key = inviteKey()
+  const join = key !== undefined || !!savedRoom
+
+  enter.disabled = key === null
+  enter.textContent = join ? 'Join squad' : 'Create squad'
+  $('#open-squad span').textContent = join ? 'Join squad' : 'Squad'
+  visible('#forget', !!savedRoom)
+  if (key === null) text('#squad-status', 'Invalid squad invite. Open a complete invite or remove it from the address.')
+  else if (message) text('#squad-status', message)
+  else if (key) text('#squad-status', 'Not connected. Select Join squad to accept this invite.')
+  else if (savedRoom) text('#squad-status', 'Saved squad ready. Select Join squad to reconnect.')
+  else text('#squad-status', 'Not connected. Set your player name in Settings, then create or join a squad.')
 }
-updateInviteAction();
-if (savedRoom && !inviteKey()) text("#squad-status", "Saved squad ready. Select Join squad to reconnect.");
-window.addEventListener("hashchange", () => {
-  if (!squad && !requestedRoom) {
-    roomKey = inviteKey() ?? savedRoom;
-    updateInviteAction();
-    if (savedRoom && !inviteKey()) text("#squad-status", "Saved squad ready. Select Join squad to reconnect.");
-  }
-});
+
+updateInviteAction()
+window.addEventListener('hashchange', () => {
+  if (selfId) {
+    const pending = inviteChanged()
+
+    visible('#reconnect', !pending)
+    visible('#invite', !pending)
+    visible('#copy-invite', !pending)
+    text('#squad-status', !pending ? 'Connected. Share the private invite only with squadmates.'
+      : inviteKey() === null ? 'Invalid invite. You are still connected to your current squad.'
+      : 'Still connected to your current squad. Leave it, then select Join squad to accept the new invite.')
+  } else if (inviteChanged()) leaveSquad()
+  else if (!requestedRoom) updateInviteAction()
+})
 setupPortraitOrder($('#main'))
 connection("squad", "disconnected", "Disconnected");
 renderPublishing(); renderInstruments(); renderSquad(); renderReports();
@@ -734,8 +918,13 @@ setInterval(() => {
   let expired = false;
   for (const [key, report] of roomReports) if (Date.now() - report.receivedAt >= 120_000) { roomReports.delete(key); expired = true; }
   if (expired) rebuildReports();
-  for (const { member, seenAt } of members.values()) if (member.sample && performance.now() - seenAt >= SAMPLE_LIFETIME_MS) { member.sample = null; changed = true; }
-  if (own && performance.now() - ownAt >= SAMPLE_LIFETIME_MS) {
+  for (const { member, seenAt, wallAt } of members.values()) {
+    if (member.sample && Math.max(performance.now() - seenAt, Date.now() - wallAt) >= SAMPLE_LIFETIME_MS) {
+      member.sample = null
+      changed = true
+    }
+  }
+  if (own && Math.max(performance.now() - ownAt, Date.now() - ownWallAt) >= SAMPLE_LIFETIME_MS) {
     own = null; ownAt = 0; histories = emptyHistories(); syncPublishing();
     connection("game", "pending", "Readings stale; waiting for game");
     text("#feed-status", "Readings are stale; waiting for the local game."); visible("#feed-status", true); renderInstruments(); changed = true;

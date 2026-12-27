@@ -1,11 +1,17 @@
 import type { ClientMessage, RoomSighting, ServerMessage, Telemetry } from '../shared/protocol.ts'
-import { createRoomKey, displayName, isRoomKey, roomSighting, SOCKET_PATH, SOCKET_PROTOCOL } from '../shared/protocol.ts'
+import {
+  createRoomKey, displayName, isRoomKey, roomSighting, SAMPLE_LIFETIME_MS, SOCKET_PATH, SOCKET_PROTOCOL,
+} from '../shared/protocol.ts'
 
 export type SquadStatus = "connecting" | "joined" | "disconnected";
 
-export function inviteKey(url = new URL(location.href)): string | null {
-  const key = new URLSearchParams(url.hash.slice(1)).get("room");
-  return isRoomKey(key) ? key : null;
+// Only an absent invite (undefined) permits fallback to a saved room. A malformed invite returns null.
+export function inviteKey(url = new URL(location.href)): string | null | undefined {
+  const keys = new URLSearchParams(url.hash.slice(1)).getAll('room')
+
+  if (!keys.length) return undefined
+
+  return keys.length === 1 && isRoomKey(keys[0]) ? keys[0] : null
 }
 
 export function inviteUrl(roomKey: string, origin = location.origin): URL {
@@ -24,8 +30,8 @@ export function connectSquad(options: {
   /** Include the socket close code on disconnect so the dashboard can distinguish transient failures. */
   onStatus: (status: SquadStatus, closeCode?: number) => void
 
-  /** Deliver messages from the current socket after processing any welcome. */
-  onMessage: (message: ServerMessage) => void;
+  /** Include the upper bound on the age of accepted flight readings and radio observations. */
+  onMessage: (message: ServerMessage, ageMs: number) => void
 }) {
   const name = displayName(options.name);
   if (!name || !isRoomKey(options.roomKey)) throw new Error("Invalid squad invite or name");
@@ -50,28 +56,77 @@ export function connectSquad(options: {
     return true;
   }
 
-  socket.addEventListener('open', () => send({ type: 'join', name, reconnectToken }))
-  socket.addEventListener("message", (event: MessageEvent<string>) => {
-    const message = JSON.parse(event.data) as ServerMessage;
-    if (message.type === "welcome") {
-      joined = true;
-      combat = Object.hasOwn(message, "kills");
-      options.onStatus("joined");
+  // The room issued its timestamp between our join and welcome. Use the earlier bound to send
+  // observations and the later one to receive them, so delay on either leg counts against freshness.
+  let joinAt = performance.now()
+  let joinWall = Date.now()
+  let welcomeAt = 0
+  let serverNow: number | undefined
+
+  // After a long sleep or wall clock adjustment the bounds can become too wide for any fresh
+  // frame to pass. Ask for a new handshake instead of leaving an apparently live, silent connection.
+  function clockExpired(): boolean {
+    const drift = (Date.now() - joinWall) - (performance.now() - joinAt)
+
+    if (Math.abs(drift) < SAMPLE_LIFETIME_MS) return false
+    socket.close(4000, 'Squad clock changed')
+
+    return true
+  }
+
+  // Use elapsed time only. Pilots' system clocks need not agree with one another or with the room.
+  function observation(ageMs: number): number | undefined {
+    if (serverNow === undefined) return undefined
+
+    return Math.floor(serverNow + (performance.now() - welcomeAt) - ageMs)
+  }
+
+  socket.addEventListener('open', () => {
+    joinAt = performance.now()
+    joinWall = Date.now()
+    send({ type: 'join', name, reconnectToken })
+  })
+  socket.addEventListener('message', (event: MessageEvent<string>) => {
+    const message = JSON.parse(event.data) as ServerMessage
+    const elapsed = Math.max(performance.now() - joinAt, Date.now() - joinWall)
+    let ageMs = 0
+
+    if (message.type === 'welcome') {
+      if (elapsed >= SAMPLE_LIFETIME_MS) {
+        socket.close(4000, 'Squad handshake expired')
+
+        return
+      }
+      welcomeAt = performance.now()
+      serverNow = Number.isSafeInteger(message.serverNow) ? message.serverNow : undefined
+      joined = true
+      combat = Object.hasOwn(message, 'kills')
+      options.onStatus('joined')
+    } else if (message.type === 'sighting' || (message.type === 'member' && message.member.sample)) {
+      // Untimed legacy frames cannot establish freshness. Clears and membership updates still work.
+      const at = message.observedAt
+
+      if (serverNow === undefined || at === undefined || !Number.isSafeInteger(at) || clockExpired()) return
+      ageMs = Math.ceil(serverNow + elapsed - at)
+      if (ageMs < 0 || ageMs >= SAMPLE_LIFETIME_MS) return
     }
-    options.onMessage(message);
-  });
+    options.onMessage(message, ageMs)
+  })
   socket.addEventListener('close', event => {
     joined = false;
     options.onStatus('disconnected', event.code)
   });
   return {
-    publish(sample: Telemetry | null) {
-      if (joined) send({ type: "telemetry", sample });
+    // Preserve the age of cached local readings when joining or changing sharing preferences.
+    publish(sample: Telemetry | null, ageMs = 0) {
+      if (!joined || (sample && clockExpired())) return
+      send({ type: 'telemetry', sample, observedAt: sample ? observation(ageMs) : undefined })
     },
+    // Only a newly observed local call can be shared.
     sighting(sighting: RoomSighting): boolean {
       const normalized = roomSighting(sighting);
-      if (!joined || !combat || !normalized) return false;
-      return send({ type: "sighting", sighting: normalized });
+      if (!joined || !combat || !normalized || clockExpired()) return false
+      return send({ type: 'sighting', sighting: normalized, observedAt: observation(0) })
     },
     kills(kills: number | null) {
       if (joined && combat) send({ type: "kills", kills });

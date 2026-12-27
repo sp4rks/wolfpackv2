@@ -192,6 +192,36 @@ test("combat relay echoes sanitized calls and deduplicated absolute kill counts"
   expect((await a.next()).kills).toBeNull(); expect((await b.next()).kills).toBeNull();
 });
 
+test('the room rejects expired and future observations before they can replace current data', async () => {
+  const key = createRoomKey()
+  const pilot = connect(key)
+  const viewer = connect(key)
+  const sighting = { player: 'Target', aircraft: 'Plane', grid: 'D4', altitudeM: 4000, reporter: 'Pilot' }
+
+  await Promise.all([pilot.opened, viewer.opened])
+  pilot.send({ type: 'join', name: 'Pilot' })
+  const { serverNow } = await pilot.next()
+
+  expect(Number.isSafeInteger(serverNow)).toBe(true)
+  viewer.send({ type: 'join', name: 'Viewer' })
+  await viewer.next()
+  await pilot.next()
+
+  for (const observedAt of [serverNow - 12_000, serverNow + 60_000]) {
+    pilot.send({ type: 'telemetry', sample: { iasKph: 432 }, observedAt })
+    pilot.send({ type: 'sighting', sighting: { ...sighting, player: 'Stale' }, observedAt })
+  }
+  // WebSocket order makes the first accepted update a barrier for the rejected frames above.
+  pilot.send({ type: 'telemetry', sample: { iasKph: 122 }, observedAt: serverNow })
+  pilot.send({ type: 'sighting', sighting, observedAt: serverNow })
+  expect(await viewer.next()).toMatchObject({
+    type: 'member', member: { sample: { iasKph: 122 } }, observedAt: serverNow,
+  })
+  expect(await viewer.next()).toEqual({ type: 'sighting', sighting, observedAt: serverNow })
+  pilot.send({ type: 'telemetry', sample: null })
+  expect((await viewer.next()).member.sample).toBeNull()
+})
+
 test("malformed messages and messages before joining close the connection", async () => {
   const a = connect(createRoomKey());
   await a.opened;
