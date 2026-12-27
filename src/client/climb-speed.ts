@@ -8,7 +8,8 @@ const valid = (value: unknown): number | null => typeof value === "number" && Nu
 export function climbSpeedLookup(onChange: () => void) {
   const cache = new Map<string, { value: ClimbSpeeds; expires: number }>();
   const active = new Map<string, ActiveLookup>();
-  function load(id: string, state: ActiveLookup, attempt: number): void {
+  // Retry only while this aircraft is still in use, at most once a minute after backoff.
+  function load(id: string, state: ActiveLookup, retryMs = 2000): void {
     if (active.get(id) !== state) return;
     state.controller = new AbortController();
     void (async () => {
@@ -25,10 +26,11 @@ export function climbSpeedLookup(onChange: () => void) {
         }
         const lifetime = value.normalKph || value.wepKph || value.estimatedKph ? 3600000 : 300000;
         cache.set(id, { value, expires: Date.now() + lifetime });
-        state.timer = setTimeout(() => { cache.delete(id); onChange(); load(id, state, 0); }, lifetime);
+        state.timer = setTimeout(() => { cache.delete(id); onChange(); load(id, state) }, lifetime)
         onChange();
       } catch {
-        if (active.get(id) === state && attempt < 2) state.timer = setTimeout(() => load(id, state, attempt + 1), 2000 * (attempt + 1));
+        if (active.get(id) !== state) return
+        state.timer = setTimeout(() => load(id, state, Math.min(60_000, retryMs * 2)), retryMs)
       }
     })();
   }
@@ -41,8 +43,8 @@ export function climbSpeedLookup(onChange: () => void) {
       const state: ActiveLookup = {}; active.set(id, state);
       const cached = cache.get(id);
       if (cached && cached.expires > Date.now()) {
-        state.timer = setTimeout(() => { cache.delete(id); onChange(); load(id, state, 0); }, cached.expires - Date.now());
-      } else { cache.delete(id); load(id, state, 0); }
+        state.timer = setTimeout(() => { cache.delete(id); onChange(); load(id, state) }, cached.expires - Date.now())
+      } else { cache.delete(id); load(id, state) }
     }
   }
   function get(id: string | null | undefined): ClimbSpeeds | null {

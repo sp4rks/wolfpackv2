@@ -1,12 +1,16 @@
 import { nickname, publicStats } from "../shared/player-stats.ts";
 
 async function boundedText(stream: ReadableStream<Uint8Array> | null, max: number): Promise<string> {
-  if (!stream) throw new Error("Missing body");
+  if (!stream) throw new SyntaxError('Missing body')
   const reader = stream.getReader(); const chunks: Uint8Array[] = []; let size = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
-      size += value.length; if (size > max) { await reader.cancel(); throw new Error("Too large"); }
+      size += value.length
+      if (size > max) {
+        await reader.cancel()
+        throw new SyntaxError('Body exceeds limit')
+      }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -15,6 +19,14 @@ async function boundedText(stream: ReadableStream<Uint8Array> | null, max: numbe
   return new TextDecoder().decode(bytes);
 }
 const reply = (message: string, status: number) => Response.json({ message }, { status, headers: { "Cache-Control": "no-store" } });
+// Keep missing, private and malformed profiles indistinguishable without scheduling a second request.
+function unavailable(retryable: boolean): Response {
+  return Response.json({ message: 'Public stats unavailable', retryable }, {
+    status: 503, headers: { 'Cache-Control': 'no-store' },
+  })
+}
+
+// Fetch only an exact public nickname after checking the caller and the shared rate limit.
 export async function playerStats(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method !== "POST") return reply("Method not allowed", 405);
   if (request.headers.get("Origin") !== url.origin) return reply("Origin not allowed", 403);
@@ -30,9 +42,11 @@ export async function playerStats(request: Request, env: Env, url: URL): Promise
     if (!limit.success) return reply("Lookup rate limited", 429);
     // Workers accepts "manual", not "error"; reject every redirect below.
     const response = await fetch(`https://www.thunderskill.com/en/stat/${encodeURIComponent(name)}/export/json`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(5000) });
-    if (!response.ok) return reply("Public stats unavailable", 503);
-    const parsed = publicStats(JSON.parse(await boundedText(response.body, 256_000)), name);
-    if (!parsed) return reply("Public stats unavailable", 503);
+    if (response.status === 429) return reply('Lookup rate limited', 429)
+    if (!response.ok) return unavailable(response.status === 408 || response.status >= 500)
+    const parsed = publicStats(JSON.parse(await boundedText(response.body, 256_000)), name)
+
+    if (!parsed) return unavailable(false)
     return Response.json(parsed, { headers: { "Cache-Control": "no-store" } });
-  } catch { return reply("Public stats unavailable", 503); }
+  } catch (error) { return unavailable(!(error instanceof SyntaxError)) }
 }

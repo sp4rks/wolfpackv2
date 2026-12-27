@@ -129,7 +129,10 @@ The flight board follows guide v0.3 in `designs/wolfpack-v2` at
 fictional chart are for reference only. The dashboard shows aircraft prints
 until the game map loads. [Portrait panel order](src/client/portrait-order.ts)
 is saved locally under `wolfpack-v2-portrait-order`, separate from game and
-squad preferences.
+squad preferences. Long Squad and Sightings lists scroll within their panels.
+Selecting a sighting reveals its summary and keeps focus on the selected button.
+When the map and instruments sit side by side, longer player stats scroll
+below the summary to leave room for flight readings.
 
 ## Preserve these behaviour and privacy boundaries
 
@@ -142,7 +145,8 @@ squad preferences.
   It automatically crops uniformly around the validated aircraft contacts, with
   padding and a 4× zoom limit; an empty or unavailable feed shows the full map.
   Contacts can include AI as the feed cannot consistently identify human players.
-  The overlaid label uses only an explicit optional `map_name` and full-map area
+  Map labels sit above the plot so they cannot cover aircraft markers.
+  The label uses only an explicit optional `map_name` and full-map area
   calculated from valid metre bounds (`map_min` and `map_max`). These metadata
   can be omitted by the game, in which case the label says unavailable rather
   than guessing. It is hidden when the map image or metadata is unavailable.
@@ -226,6 +230,12 @@ squad preferences.
 
 ### Squad sharing and settings
 
+- Start with the usual defaults only when the browser can store preferences.
+  A damaged record or storage failure turns off instrument sharing, player
+  lookups and diagnostics, with a session-only warning. A small reserved entry
+  leaves space for a failed-save flag at quota. Only a successful save clears
+  that flag. Never resume a previous opt-in just because space becomes available.
+
 - Squad controls, connection and publishing status, the local squad label, and
   instrument sharing are in the **Squad** popover. Squad preferences
   require **Save squad preferences**; dismissing the popover discards unsaved
@@ -257,8 +267,11 @@ squad preferences.
   real-time tail with real invites. The room caps connections and rate-limits
   broadcasts. Current samples live in WebSocket attachments, not a database or
   server-side history.
-- Readings and their short browser histories clear when polling stops, readings
-  become unavailable, or `SAMPLE_LIFETIME_MS` expires. Bearing has no history.
+- Readings and their short browser histories clear when polling stops, the map
+  changes, readings become unavailable, or `SAMPLE_LIFETIME_MS` expires. Age
+  starts when the paired requests begin and includes sleep. The first poll
+  allows 30 seconds for permission and immediately replaces expired results
+  with a fresh poll. Bearing has no history.
   Climb angle is an indicated-airspeed estimate; the water/engine temperature
   label covers either sensor source. Squad awards and out-of-action status are
   unavailable. Display units and the squad label stay on the device; the label
@@ -268,7 +281,10 @@ squad preferences.
 
 - Vy is a target **indicated airspeed** in km/h, not a vertical speed. The browser
   requests references for its own aircraft and fresh shared aircraft IDs; a
-  remote row clears with its sample. Live signed climb rate is a separate
+  remote row clears with its sample. Failed lookups retry after two seconds,
+  doubling the delay up to one minute while the aircraft remains active.
+  Confirmed missing references stay cached for five minutes.
+  Live signed climb rate is a separate
   instrument, shared under the existing instrument setting. The Worker reads the
   `mec_aircraft` table in the existing `wolfpack-reference` D1 database and
   validates all four mapped row identifiers. No production writes or schema
@@ -309,6 +325,13 @@ squad preferences.
   sees the requested nickname and normal connection metadata. The same-origin
   check is not authentication, and the rate limit is per Cloudflare location,
   not global.
+- Each tab spaces lookup starts by at least 3.25 seconds and keeps the last
+  100 distinct local targets in memory. A click prioritizes an existing eligible
+  target. It never adds an old or remote-only call. Compare nicknames
+  case-insensitively while preserving the original spelling in the request.
+  Retry a transient failure once after a minute. A rate limit pauses the whole
+  queue for a minute. After a failed retry, another observation or selection
+  after the cooldown can request a further attempt.
 - Normalize only exact names: strip a recognized `=TAG= ` prefix, preserve
   supported Unicode, spaces, `@live` or `@psn` suffixes, and `#` followed by digits.
   Do not guess console identities or query numeric privacy IDs, generic
@@ -317,5 +340,6 @@ squad preferences.
   current-aircraft performance or percentiles. Battles and deaths can include
   ground play. Below 20 battles, suppress lethality colours. The illustrative
   logarithmic experience scale anchors at 20, 300, and 1,500 battles. Source
-  dates carry no timezone claim; private, missing, or failed lookups are
-  unavailable, not zero.
+  dates carry no timezone claim. Hide invalid calendar dates. A profile with
+  no usable rows is unavailable unless all three modes explicitly report zero
+  missions. Preserve valid rows and show absent ratios as dashes.

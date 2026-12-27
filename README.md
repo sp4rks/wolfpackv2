@@ -87,9 +87,16 @@ enemy markers; visibility depends on game mode, so not every enemy is shown.
 Markers have no names and are not linked to sightings. Sightings come from some
 in-game radio calls; they aren’t live player markers. By default, Wolf Pack sends locally observed target
 names from those calls to ThunderSkill for public stats. You can turn off
-**Look up public player stats** in **Settings**.
+**Look up public player stats** in **Settings**. Select a target in **Sightings**
+to move its eligible lookup ahead of the queue. Squad-only reports and calls
+received while lookup was off stay out of the queue.
+
 Turning off instrument sharing, player lookups or diagnostics stops that activity
 in all open Wolf Pack tabs in the same browser profile.
+
+If Wolf Pack can’t read or save your preferences, a warning appears and
+instrument sharing, player lookups and diagnostics turn off. Your local readings
+still work. Allow browser storage or free up space, then save your choices again.
 
 **Send sighting diagnostics** is off by default in **Settings**. Turning it on
 sends only target callout lines, their game sender, parse results and squad

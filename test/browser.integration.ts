@@ -13,6 +13,161 @@ const openSquad = async (page: Page) => {
 };
 const referenceFixtures = (context: BrowserContext) => context.route("**/api/climb-speed?**", route => route.fulfill({ json: { normalKph: null, wepKph: null } }));
 
+test('storage quota failure keeps a failed opt-out private across tabs and reloads', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const context = await browser.newContext()
+
+  try {
+    const pilot = await context.newPage()
+    const other = await context.newPage()
+    const chat: { id: number; msg: string; enemy: boolean }[] = []
+    const requests: string[] = []
+
+    await context.route('**/api/{player-stats,diagnostics}', route => {
+      requests.push(route.request().url())
+
+      return route.fulfill({ status: 503 })
+    })
+    await context.route('http://127.0.0.1:8111/**', route => {
+      const json = new URL(route.request().url()).pathname === '/gamechat' ? chat : { valid: false }
+
+      return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await pilot.goto(origin)
+    await pilot.locator('#open-settings').click()
+    expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(true)
+    await pilot.locator('[name=player]').fill('Pilot')
+    await pilot.locator('#settings-form button[type=submit]').click()
+    await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
+    await other.goto(origin)
+    await other.locator('#open-settings').click()
+
+    // Exhaust Chromium's real localStorage quota with a previous opt-in still on disk.
+    const full = await pilot.evaluate(() => {
+      let count = 0
+
+      for (let size = 1 << 20; size >= 1; size /= 2) {
+        const value = 'x'.repeat(size)
+
+        while (count < 100) {
+          try {
+            localStorage.setItem('filler-' + count, value)
+            count++
+          } catch (error) {
+            if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) throw error
+            break
+          }
+        }
+      }
+
+      return count > 0 && count < 100
+    })
+
+    expect(full).toBe(true)
+    await pilot.locator('#open-settings').click()
+    await pilot.locator('[name=playerStats]').uncheck()
+    await pilot.locator('[name=player]').fill('Session-only pilot')
+    await pilot.locator('#settings-form button[type=submit]').click()
+    await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
+    expect(await pilot.locator('#storage-warning').isVisible()).toBe(true)
+    expect(await pilot.locator('#squad-rows').textContent()).toContain('Session-only pilot')
+    await other.locator('#settings-dialog .storage-warning').waitFor({ state: 'visible', timeout: 3000 })
+    expect(await other.locator('[name=playerStats]').isChecked()).toBe(false)
+    await pilot.reload()
+    await waitText(pilot, '#sighting-empty', 'Waiting for a new English')
+    chat.push({ id: 1, msg: 'Attack Private(Plane)!', enemy: false })
+    await waitText(pilot, '#selected-stats', 'lookup is off')
+    expect(await pilot.locator('#storage-warning').isVisible()).toBe(true)
+    expect(requests).toEqual([])
+
+    // Restoring space must not restore the stale opt-in on the next reload.
+    await pilot.evaluate(() => localStorage.removeItem('filler-0'))
+    await pilot.reload()
+    await pilot.locator('#open-settings').click()
+    expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(false)
+    await pilot.locator('[name=playerStats]').check()
+    await pilot.locator('#settings-form button[type=submit]').click()
+    await pilot.locator('#settings-dialog').waitFor({ state: 'hidden' })
+    expect(await pilot.locator('#storage-warning').isVisible()).toBe(false)
+    await pilot.reload()
+    await pilot.locator('#open-settings').click()
+    expect(await pilot.locator('[name=playerStats]').isChecked()).toBe(true)
+  } finally { await context.close() }
+}, 40000)
+
+test('saving after both stores recover cannot bring back a failed opt-out', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+
+  try {
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: { valid: false }, headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+    await page.goto(origin)
+    await page.locator('#open-settings').click()
+    await page.locator('[name=playerStats]').uncheck()
+    await page.evaluate(() => {
+      for (const store of [localStorage, sessionStorage]) {
+        Object.defineProperty(store, 'setItem', {
+          configurable: true,
+          value: () => { throw new DOMException('Storage denied', 'SecurityError') },
+        })
+      }
+    })
+    await page.locator('#settings-form button[type=submit]').click()
+    await page.locator('#settings-dialog').waitFor({ state: 'hidden' })
+    expect(await page.locator('#storage-warning').isVisible()).toBe(true)
+    await page.evaluate(() => {
+      for (const store of [localStorage, sessionStorage]) Reflect.deleteProperty(store, 'setItem')
+    })
+    await page.locator('#open-settings').click()
+    await page.locator('#settings-skin label').filter({ hasText: 'USA' }).click()
+    await page.locator('#storage-warning').waitFor({ state: 'hidden' })
+    await page.reload()
+    await page.locator('#open-settings').click()
+    expect(await page.locator('[name=playerStats]').isChecked()).toBe(false)
+  } finally { await page.close() }
+}, 20000)
+
+test('storage denial and damaged records start with sharing off and a visible warning', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+
+  for (const value of [null, '{broken', '[]', '{"playerStats":"false","diagnostics":true}']) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+
+    try {
+      await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+        json: { valid: false }, headers: { 'Access-Control-Allow-Origin': '*' },
+      }))
+      await page.route('**/api/{player-stats,diagnostics}', route => route.fulfill({ status: 503 }))
+      await page.addInitScript(record => {
+        if (record === null) {
+          Object.defineProperty(window, 'localStorage', {
+            get() { throw new DOMException('Storage denied', 'SecurityError') },
+          })
+        } else localStorage.setItem('wolfpack-v2-preferences', record)
+      }, value)
+      await page.goto(origin)
+      await page.locator('#open-settings').click()
+      expect(await page.locator('[name=playerStats]').isChecked()).toBe(false)
+      expect(await page.locator('[name=diagnostics]').isChecked()).toBe(false)
+      expect(await page.locator('#settings-dialog .storage-warning').isVisible()).toBe(true)
+      await page.locator('#cancel-settings').click()
+      await openSquad(page)
+      expect(await page.locator('[name=shareInstruments]').isChecked()).toBe(false)
+      await page.keyboard.press('Escape')
+      const warning = page.locator('#storage-warning')
+
+      expect(await warning.getAttribute('role')).toBe('alert')
+      expect(await warning.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth)).toBe(true)
+      await page.locator('#open-settings').click()
+      await page.locator('#settings-form button[type=submit]').click()
+      await page.locator('#settings-dialog').waitFor({ state: 'hidden' })
+      expect(await warning.isVisible()).toBe(value === null)
+    } finally { await page.close() }
+  }
+}, 40000)
+
 test('cross-tab instrument opt-out clears the viewer and survives an open squad form', async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
   const context = await browser.newContext()
@@ -742,13 +897,14 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
       const position = await pilot.evaluate(() => {
         const image = document.querySelector("#live-map")!.getBoundingClientRect();
         const marker = document.querySelector(".live-contact.friendly")!.getBoundingClientRect();
-        const map = document.querySelector("#map")!.getBoundingClientRect();
+        const map = document.querySelector('#map')!.getBoundingClientRect()
+        const plot = document.querySelector('.map-image-viewport')!.getBoundingClientRect()
         const ownEl = document.querySelector(".live-contact.own")!;
         const own = ownEl.getBoundingClientRect();
         const label = document.querySelector("#map-metadata")!.getBoundingClientRect();
         const north = document.querySelector("#live-map-frame .map-overlay .map-scale")!.getBoundingClientRect();
         const instruments = document.querySelector('.instruments')!.getBoundingClientRect()
-        return { x: (marker.left + marker.width / 2 - image.left) / image.width, y: (marker.top + marker.height / 2 - image.top) / image.height, spanX: (marker.left + marker.width / 2 - own.left - own.width / 2) / map.width, spanY: (own.top + own.height / 2 - marker.top - marker.height / 2) / map.height, ratio: image.width / image.height, width: image.width / map.width, markerWidth: marker.width, markerHeight: marker.height, label: label.toJSON(), map: map.toJSON(), north: north.toJSON(), instrumentsBottom: instruments.bottom, inMap: !!document.querySelector("#map #map-metadata"), inFrame: !!document.querySelector("#live-map-frame .map-overlay .map-scale"), ownWidth: own.width, ownHeight: own.height, ownBackground: getComputedStyle(ownEl).backgroundColor, ownRadius: getComputedStyle(ownEl).borderRadius, friendlyBackground: getComputedStyle(document.querySelector(".live-contact.friendly")!).backgroundColor, ownZIndex: parseInt(getComputedStyle(ownEl).zIndex), friendlyZIndex: parseInt(getComputedStyle(document.querySelector(".live-contact.friendly")!).zIndex) || 0 };
+        return { x: (marker.left + marker.width / 2 - image.left) / image.width, y: (marker.top + marker.height / 2 - image.top) / image.height, spanX: (marker.left + marker.width / 2 - own.left - own.width / 2) / plot.width, spanY: (own.top + own.height / 2 - marker.top - marker.height / 2) / plot.height, plotTop: plot.top, ratio: image.width / image.height, width: image.width / map.width, markerWidth: marker.width, markerHeight: marker.height, label: label.toJSON(), map: map.toJSON(), north: north.toJSON(), instrumentsBottom: instruments.bottom, inMap: !!document.querySelector("#map #map-metadata"), inFrame: !!document.querySelector("#live-map-frame .map-overlay .map-scale"), ownWidth: own.width, ownHeight: own.height, ownBackground: getComputedStyle(ownEl).backgroundColor, ownRadius: getComputedStyle(ownEl).borderRadius, friendlyBackground: getComputedStyle(document.querySelector(".live-contact.friendly")!).backgroundColor, ownZIndex: parseInt(getComputedStyle(ownEl).zIndex), friendlyZIndex: parseInt(getComputedStyle(document.querySelector(".live-contact.friendly")!).zIndex) || 0 };
       });
       expect(position.ratio).toBeCloseTo(2, 2);
       expect(position.width).toBeCloseTo(1.6, 2);
@@ -757,6 +913,7 @@ test("local map aircraft contacts are anonymous, current, generation-bound and i
       expect(position.markerWidth).toBe(12); expect(position.markerHeight).toBe(12);
       expect(position.inMap).toBe(true);
       expect(position.inFrame).toBe(true);
+      expect(Math.max(position.label.bottom, position.north.bottom)).toBeLessThanOrEqual(position.plotTop)
       expect(position.label.top).toBeGreaterThanOrEqual(position.map.top);
       expect(position.label.right).toBeLessThanOrEqual(position.map.right + 1);
       expect(position.north.left).toBeGreaterThanOrEqual(position.map.left - 1);
@@ -1108,6 +1265,101 @@ test("automatic game polling, reconnect and squad publishing remain independent"
   expect(requests.every(r => ["/state", "/indicators", "/map_info.json", "/map_obj.json", "/map.img", "/gamechat", "/hudmsg"].includes(r.path))).toBe(true);
 }, 90000);
 
+test('busy lists leave flight readings reachable and reveal the selected report', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+  const chat: { id: number; msg: string; sender: string; enemy: boolean }[] = []
+
+  try {
+    await installFakeSquad(page)
+    await page.route('**/api/player-stats', route => route.fulfill({ json: {
+      updated: '2026-10-17',
+      modes: ['a', 'r', 's'].map(mode => ({ mode, battles: 118, killsPerBattle: 1, airKd: 1 })),
+    } }))
+    await page.route('http://127.0.0.1:8111/**', route => {
+      const path = new URL(route.request().url()).pathname
+      const headers = { 'Access-Control-Allow-Origin': '*' }
+      const json = path === '/gamechat' ? chat
+        : path === '/state' ? { valid: true, 'IAS, km/h': 280 }
+        : path === '/map_info.json' ? { map_generation: 1, map_name: 'Mountain pass' }
+        : path === '/map_obj.json' ? [[.05, .025], [.95, .025], [.5, .95]].map(([x, y], i) => ({
+          type: 'aircraft', x, y, icon: i ? 'Fighter' : 'Player', color: '#fa3200',
+        })) : { valid: false }
+
+      if (path === '/map.img') return route.fulfill({ contentType: 'image/png', body: image, headers })
+
+      return route.fulfill({ json, headers })
+    })
+    await page.goto(origin)
+    await waitText(page, '#sighting-empty', 'Waiting for a new English')
+    await openSquad(page)
+    await page.locator('#enter').click()
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => {
+      const socket = (window as any).sockets[0]
+      const members = Array.from({ length: 16 }, (_, i) => ({ id: String(i), name: 'Pilot ' + i, sample: null }))
+
+      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({
+        type: 'welcome', selfId: '0', members, kills: null, serverNow: Date.now(),
+      }) }))
+    })
+    await waitText(page, '#sighting-empty', 'Waiting for local or squad sightings')
+
+    for (let id = 1; id <= 13; id++) {
+      chat.push({ id, msg: `Attack Bandit${id}(Plane)! [D4, alt. 4200 m]`, sender: 'Pilot', enemy: false })
+    }
+    await page.waitForFunction(() => document.querySelectorAll('#sighting-rows tr').length === 13)
+    expect(await page.locator('#squad-rows tr').count()).toBe(16)
+    expect(await page.locator('.live-contact').count()).toBe(3)
+    // Isolate poll-driven movement from the browser's animated selection scroll.
+    await page.evaluate(() => { document.documentElement.style.scrollBehavior = 'auto' })
+    await page.getByRole('button', { name: 'Bandit1', exact: true }).click()
+    await waitText(page, '#selected-stats', 'Simulator')
+
+    for (const [width, height] of [[980, 720], [979, 720], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await page.evaluate(() => scrollTo(0, 0))
+      const layout = await page.evaluate(() => {
+        const labels = document.querySelector('.map-overlay')!.getBoundingClientRect()
+        const markers = [...document.querySelectorAll('.live-contact')]
+        const lists = [...document.querySelectorAll('.table-wrap')]
+
+        return {
+          clear: markers.every(el => el.getBoundingClientRect().top >= labels.bottom),
+          bounded: lists.every(el => el.clientHeight < el.scrollHeight && getComputedStyle(el).overflowY === 'auto'),
+          ias: document.querySelector('[data-value=ias]')!.getBoundingClientRect().bottom,
+          overflow: document.documentElement.scrollWidth > innerWidth,
+        }
+      })
+
+      expect(layout.bounded).toBe(true)
+      expect(layout.clear).toBe(true)
+      expect(layout.overflow).toBe(false)
+      expect(layout.ias).toBeLessThan(height * (width === 390 ? 1.65 : 1))
+      if (width === 979) {
+        await page.locator('#sighting-rows button').last().focus()
+        await page.keyboard.press('Tab')
+        expect(await page.locator('#selected-stats').evaluate(el => document.activeElement === el)).toBe(true)
+      }
+    }
+    const target = page.locator('#sighting-rows button').nth(1)
+
+    await target.focus()
+    await target.press('Enter')
+    expect(await target.evaluate(el => document.activeElement === el)).toBe(true)
+    expect(await page.locator('#selected-player').textContent()).toBe(await target.textContent())
+    await page.waitForFunction(() => {
+      const stats = document.querySelector('#selected-stats')!.getBoundingClientRect()
+
+      return stats.top >= 0 && stats.bottom <= innerHeight
+    }, null, { timeout: 2000 })
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+    chat.push({ id: 14, msg: 'Attack Another(Plane)!', sender: 'Pilot', enemy: false })
+    await waitText(page, '#sighting-rows', 'Another')
+    expect(await page.evaluate(() => scrollY)).toBe(0)
+  } finally { await page.close() }
+}, 25000)
+
 test("populated sightings reflow within a narrow landscape pane", async () => {
   const instance = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const page = await instance.newPage({ viewport: { width: 860, height: 768 } })
@@ -1292,6 +1544,76 @@ test("chat is local, incremental and recovers without inventing sightings", asyn
   expect(requests.every(r => ["/state", "/indicators", "/map_info.json", "/map_obj.json", "/map.img", "/gamechat", "/hudmsg"].includes(r.path))).toBe(true);
   await context.close();
 }, 90000);
+
+for (const interruption of ['sleep', 'map change']) {
+  test(`late first telemetry after ${interruption} never reaches instruments or the squad`, async () => {
+    browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+    const page = await browser.newPage()
+    const held = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const published: number[] = []
+    let generation = 1
+    let fresh = false
+
+    try {
+      await referenceFixtures(page.context())
+      page.on('websocket', socket => {
+        if (new URL(socket.url()).pathname !== '/api/squad') return
+        socket.on('framesent', frame => {
+          const packet = JSON.parse(String(frame.payload))
+
+          if (packet.type === 'telemetry' && packet.sample) published.push(packet.sample.iasKph)
+        })
+      })
+      await page.route('http://127.0.0.1:8111/**', async route => {
+        const path = new URL(route.request().url()).pathname
+        const headers = { 'Access-Control-Allow-Origin': '*' }
+
+        if (path === '/map.img') return route.fulfill({ contentType: 'image/png', body: image, headers })
+        if (path === '/state' && !fresh) {
+          held.resolve()
+          await release.promise
+          await route.fulfill({ json: { valid: true, 'IAS, km/h': 360 }, headers }).catch(() => {})
+
+          return
+        }
+        const json = path === '/state' ? { valid: true, 'IAS, km/h': 180 }
+          : path === '/indicators' ? { valid: true, type: fresh ? 'p-40e' : 'bf-109f-4' }
+          : path === '/map_info.json' ? { map_generation: generation }
+          : path === '/hudmsg' ? { events: [], damage: [] } : []
+
+        await route.fulfill({ json, headers })
+      })
+      await page.goto(origin)
+      await held.promise
+      await waitVisible(page, '#live-map', true)
+      if (interruption === 'sleep') {
+        await page.evaluate(() => {
+          const now = Date.now.bind(Date)
+
+          Date.now = () => now() + 15_000
+        })
+      }
+      await openSquad(page)
+      await page.locator('#enter').click()
+      await waitText(page, '#squad-status', 'Connected.')
+      fresh = true
+      if (interruption === 'map change') {
+        generation++
+        await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#live-map')?.src.endsWith('?gen=2'))
+      }
+      release.resolve()
+      await waitText(page, '[data-value=ias]', '180')
+      expect(await page.locator('#squad-rows').textContent()).toContain('p-40e')
+      expect(await page.locator('[data-trace=ias] svg').count()).toBe(0)
+      expect(published).toContain(180)
+      expect(published).not.toContain(360)
+    } finally {
+      release.resolve()
+      await page.close()
+    }
+  }, 20000)
+}
 
 test("game retries transient errors and recovers from permission denial on reload", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
@@ -1890,6 +2212,39 @@ test("D.521 estimated Vy uses the local Worker and remains neutral across settin
   } finally { await context.close(); }
 }, 30000);
 
+test('explicit profile selection moves the last eligible local call ahead of the backlog', async () => {
+  browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
+  const page = await browser.newPage()
+  const requests: string[] = []
+  const chat: { id: number; msg: string; sender: string; enemy: boolean }[] = []
+
+  try {
+    await page.route('http://127.0.0.1:8111/**', route => route.fulfill({
+      json: new URL(route.request().url()).pathname === '/gamechat' ? chat : { valid: false },
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    }))
+    await page.route('**/api/player-stats', route => {
+      requests.push(route.request().postDataJSON().nickname)
+
+      return route.fulfill({
+        json: { updated: null, modes: [{ mode: 'r', battles: 1743, killsPerBattle: 1, airKd: null }] },
+      })
+    })
+    await page.goto(origin)
+    await waitText(page, '#sighting-empty', 'Waiting for a new English')
+
+    for (let id = 1; id <= 22; id++) {
+      chat.push({ id, msg: 'Attack TestPilot' + id + '(Plane)! [D4]', sender: 'Scout', enemy: false })
+    }
+    await page.getByRole('button', { name: 'TestPilot22', exact: true }).click()
+    await waitText(page, '#selected-stats', '1743')
+    expect(requests).toEqual(['TestPilot1', 'TestPilot22'])
+    expect(await page.locator('#selected-stats').innerText()).toContain('update date unavailable')
+  } finally {
+    await page.close()
+  }
+}, 20000)
+
 test("public profile opt-out aborts pending results and does not backfill", async () => {
   browser ??= await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium", headless: true });
   const context = await browser.newContext(); await referenceFixtures(context); const page = await context.newPage();
@@ -1915,7 +2270,9 @@ test("public profile opt-out aborts pending results and does not backfill", asyn
   messages.push({ id: 3, msg: 'Attack Another(Plane)!', sender: 'Scout', enemy: false });
   await waitText(page, '#sighting-rows', 'Another'); expect(requests).toHaveLength(1);
   await page.locator('#open-settings').click(); await page.locator('[name="playerStats"]').check(); await page.locator('#settings-form button[type="submit"]').click();
-  await page.waitForTimeout(250); expect(requests).toHaveLength(1);
+  await page.getByRole('button', { name: 'Another', exact: true }).click()
+  await waitText(page, '#selected-stats', 'No public stats lookup')
+  expect(requests).toHaveLength(1)
   await context.close();
 }, 30000);
 

@@ -5,7 +5,8 @@ import { climbSpeedLookup, iasComparison } from "./climb-speed.ts";
 import { createRoomKey, displayName, isRoomKey, SAMPLE_LIFETIME_MS } from "../shared/protocol.ts";
 import type { Member, ServerMessage, Telemetry } from "../shared/protocol.ts";
 import { connectSquad, inviteKey, inviteUrl } from "./squad.ts";
-import { GAME_ORIGIN, watchTelemetry } from "./telemetry.ts";
+import type { FeedUpdate } from './telemetry.ts'
+import { GAME_ORIGIN, watchTelemetry } from './telemetry.ts'
 import { killIdentity, watchHud } from "./hud.ts";
 import { contactCrop, watchMap } from "./map.ts";
 import type { Contact } from "./map.ts";
@@ -24,15 +25,72 @@ const text = (selector: string, value: string) => { const el = $(selector); if (
 const visible = (selector: string, show: boolean) => { $<HTMLElement>(selector).hidden = !show; };
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const storageKey = "wolfpack-v2-preferences";
+const storageStateKey = storageKey + '-state'
+const storageReserveKey = storageKey + '-reserve'
+const sharingOff = { playerStats: false, shareInstruments: false, diagnostics: false }
+const sharingKeys = Object.keys(sharingOff) as (keyof typeof sharingOff)[]
+let sessionOnly = false
+let unsaved: Partial<Preferences> = {}
 
-// Ignore damaged records without preventing the dashboard from starting.
-function parsePrefs(value: string | null): Preferences {
-  try { return preferences(JSON.parse(value ?? '{}')) } catch { return { ...defaults } }
+// An absent record is a first visit. A broken record is never consent to share.
+function parsePrefs(value: string | null): Preferences | null {
+  if (value === null) return { ...defaults }
+  try {
+    const data = JSON.parse(value)
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+    const parsed = preferences(data)
+    const fields = (Object.keys(defaults) as (keyof Preferences)[]).filter(key => Object.hasOwn(data, key))
+
+    if (!fields.length || fields.some(key => data[key] !== parsed[key])) return null
+
+    return parsed
+  } catch { return null }
 }
 
-// Keep settings usable in browsers that deny persistent storage.
+// A modal makes the board inert, so expose the same warning inside Settings too.
+function showStorageWarning(show: boolean): void {
+  sessionOnly = show
+
+  for (const hint of document.querySelectorAll<HTMLElement>('[data-persistent]')) hint.hidden = show
+
+  for (const warning of document.querySelectorAll<HTMLElement>('.storage-warning')) {
+    warning.hidden = !show
+    warning.textContent = show
+      ? 'Preferences apply to this session only. Player lookups, instrument sharing and diagnostics are off. ' +
+        'Check browser storage and save again.'
+      : ''
+  }
+}
+
+// Release the slightly larger reservation so a full origin can still flag a stale opt-in
+// for other tabs and future visits. A blocked origin may still allow same-tab recovery.
+function markUnsaved(): void {
+  try {
+    localStorage.removeItem(storageReserveKey)
+    localStorage.setItem(storageStateKey, 'no')
+  } catch {
+    try { sessionStorage.setItem(storageStateKey, 'no') } catch { /* Both stores are blocked. */ }
+  }
+}
+
+// Test actual write capacity before using saved permissions, including default-on first visits.
 function loadPrefs(): Preferences {
-  try { return parsePrefs(localStorage.getItem(storageKey)) } catch { return { ...defaults } }
+  let saved: Preferences | null = null
+
+  try {
+    saved = parsePrefs(localStorage.getItem(storageKey))
+    if (saved && localStorage.getItem(storageStateKey) !== 'no' && sessionStorage.getItem(storageStateKey) !== 'no') {
+      // The probe never writes the failure flag, even if another tab opts out during startup.
+      localStorage.setItem(storageReserveKey, ' '.repeat(JSON.stringify(saved).length))
+      localStorage.setItem(storageReserveKey, 'ok')
+
+      return saved
+    }
+  } catch { markUnsaved() }
+  showStorageWarning(true)
+
+  return { ...(saved ?? defaults), ...sharingOff }
 }
 
 let prefs = loadPrefs()
@@ -42,19 +100,55 @@ let prefs = loadPrefs()
 async function savePrefs(candidate: Partial<Preferences>): Promise<void> {
   const next = preferences({ ...prefs, ...candidate })
   const fields = (Object.keys(candidate) as (keyof Preferences)[]).filter(key => next[key] !== prefs[key])
+  const grants = sharingKeys.filter(key => next[key] && !prefs[key])
 
-  prefs = next
+  // Revocations take effect immediately. New permission only takes effect after a successful write.
+  prefs = { ...next }
+
+  for (const key of grants) prefs[key] = false
 
   // Read inside the lock, preserving settings that belong to other tabs or drafts.
   const write = () => {
-    const latest = loadPrefs()
     const changes = Object.fromEntries(fields.map(key => [key, next[key]]))
 
-    try { localStorage.setItem(storageKey, JSON.stringify({ ...latest, ...changes })) } catch { /* Optional storage. */ }
+    for (const key of grants) changes[key] = privacyFields[key].checked
+    try {
+      const latest = parsePrefs(localStorage.getItem(storageKey))
+      // Both stores can reject the failure flag. Keep the tab's opt-out through its first successful save.
+      const recovering = sessionOnly || !latest || localStorage.getItem(storageStateKey) === 'no' ||
+        sessionStorage.getItem(storageStateKey) === 'no'
+      const record = { ...(latest ?? defaults), ...(recovering && sharingOff), ...unsaved, ...changes }
+
+      localStorage.setItem(storageReserveKey, 'ok')
+      localStorage.setItem(storageKey, JSON.stringify(record))
+      if (recovering) {
+        localStorage.removeItem(storageStateKey)
+        sessionStorage.removeItem(storageStateKey)
+      }
+    } catch {
+      unsaved = { ...unsaved, ...changes }
+
+      for (const key of sharingKeys) delete unsaved[key]
+      markUnsaved()
+      stopSharing()
+
+      return
+    }
+    unsaved = {}
+    showStorageWarning(false)
+
+    for (const key of grants) prefs[key] = changes[key] === true
+    if (grants.length) {
+      applyPrivacy()
+      if (grants.includes('shareInstruments')) syncPublishing()
+      updateSelection()
+    }
   }
 
-  if (navigator.locks) await navigator.locks.request(storageKey, write).catch(write)
-  else write()
+  try {
+    if (navigator.locks) await navigator.locks.request(storageKey, write)
+    else write()
+  } catch { write() }
 }
 const squadStorageKey = "wolfpack-v2-squad";
 // Remember only the last joined squad for an explicit rejoin. Storage is
@@ -208,7 +302,9 @@ function renderReports(): void {
     : "Waiting for a new English named target callout after connection.");
   visible("#selected-report", !!selectedKey && liveReports.has(selectedKey));
   text("#report-count", `${rows.length} REPORT${rows.length === 1 ? "" : "S"}`);
-  if (focused) document.querySelectorAll<HTMLButtonElement>("button[data-target]").forEach(button => { if (button.dataset.target === focused) button.focus(); });
+  if (focused) document.querySelectorAll<HTMLButtonElement>('button[data-target]').forEach(button => {
+    if (button.dataset.target === focused) button.focus({ preventScroll: true })
+  })
   updateSelection();
   if (!selectedKey) updateAges();
 }
@@ -699,10 +795,11 @@ function startGame(): void {
   text("#feed-status", "Connecting to the local game. Allow loopback access if prompted."); visible("#feed-status", true);
   text("#map-status", "Connecting to the local game map…");
   startChat()
-  stopFeed = watchTelemetry(update => {
+  // Date a reading from its oldest possible value, even if the paired request completed later.
+  function updateInstruments(update: FeedUpdate): void {
     own = update.sample
-    ownAt = performance.now()
-    ownWallAt = Date.now()
+    ownAt = update.status === 'live' ? update.startedAt : 0
+    ownWallAt = update.status === 'live' ? update.startedWallAt : 0
     syncPublishing()
     connection("game", update.status === "live" || update.status === "waiting" ? "connected" : "disconnected", update.status === "live" ? "Connected" : update.status === "waiting" ? "Connected; instruments unavailable" : update.status === "denied" ? "Loopback access denied" : "Unreachable; retrying");
     if (own) addHistory(histories, own); else histories = emptyHistories();
@@ -722,14 +819,22 @@ function startGame(): void {
     else text("#feed-status", `Connected to local game instruments · ${update.sample?.aircraft ?? "Aircraft"} · recent history`);
     visible("#feed-status", update.status !== "live");
     renderInstruments(); renderSquad();
-  });
+  }
+
+  // Neither pending replies nor the last displayed readings belong to the next map.
+  function resetMapFeeds(): void {
+    stopFeed?.()
+    updateInstruments({ status: 'waiting', sample: null })
+    stopFeed = watchTelemetry(updateInstruments, false)
+    clearReports()
+    startChat()
+  }
+
+  stopFeed = watchTelemetry(updateInstruments)
   stopMap = watchMap(update => {
     if (update.status !== "ready") {
       if (update.status === 'invalid' && knownMap !== 'invalid') {
-        if (knownMap !== null) {
-          clearReports()
-          startChat()
-        }
+        if (knownMap !== null) resetMapFeeds()
         knownMap = 'invalid'
       }
       if (stopHud) stopKills();
@@ -740,10 +845,7 @@ function startGame(): void {
       return
     }
     if (knownMap !== update.generation || !stopHud) {
-      if (knownMap !== null && knownMap !== update.generation) {
-        clearReports()
-        startChat()
-      }
+      if (knownMap !== null && knownMap !== update.generation) resetMapFeeds()
       stopKills(); knownMap = update.generation;
       stopHud = watchHud(update => { hudAvailable = update.available; hudCounts = update.counts; syncKills(); renderKillCount(); });
     }
@@ -778,7 +880,17 @@ $("#reconnect").addEventListener("click", () => {
 });
 document.addEventListener("click", event => {
   const target = (event.target as Element).closest<HTMLButtonElement>("button[data-target]");
-  if (target?.dataset.target && liveReports.has(target.dataset.target)) { selectedKey = target.dataset.target; updateSelection(); }
+  const report = target?.dataset.target && liveReports.get(target.dataset.target)
+
+  if (!report) return
+  selectedKey = report.key
+  if (prefs.playerStats) profiles.select(report.player)
+  updateSelection()
+  // Reveal the summary on activation only. Polling and focus restoration must not move the page.
+  const details = $('#selected-report')
+  const visiblePart = details.offsetHeight <= innerHeight ? details : $('.selected-text')
+
+  visiblePart.scrollIntoView({ block: 'nearest' })
 });
 
 const dialog = $<HTMLDialogElement>("#settings-dialog");
@@ -825,7 +937,7 @@ form.addEventListener('submit', async event => {
   renderInstruments(); renderSquad(); renderReports();
   await saved
   dialog.close()
-  if (squad && !inviteChanged()) text('#squad-status', 'Preferences saved. Player name changes apply on rejoin.')
+  if (!sessionOnly && squad && !inviteChanged()) text('#squad-status', 'Preferences saved. Player name changes apply on rejoin.')
 });
 const squadPopover = $("#squad-popover");
 const squadForm = $<HTMLFormElement>("#squad-form");
@@ -844,15 +956,29 @@ function applyPrivacy(): void {
   if (!prefs.diagnostics) altitudeDrops.clear()
 }
 
+// Keep local readings and display edits, but revoke all three optional disclosures.
+function stopSharing(): void {
+  showStorageWarning(true)
+  Object.assign(prefs, sharingOff)
+
+  for (const key of sharingKeys) privacyFields[key].checked = false
+  applyPrivacy()
+  syncPublishing()
+  updateSelection()
+}
+
 // Only propagate revocations. A remote opt-in must never start sending data from this tab.
 // Reset a stale open checkbox too, without discarding unrelated edits or a fresh opt-in draft.
 window.addEventListener('storage', event => {
-  if (event.storageArea !== localStorage || (event.key !== storageKey && event.key !== null)) return
-  const previous = parsePrefs(event.oldValue)
+  if (event.key === storageStateKey && event.newValue === 'no') return stopSharing()
+  if (event.key !== storageKey && event.key !== null) return
+  const previous = parsePrefs(event.oldValue) ?? defaults
   const saved = parsePrefs(event.newValue)
   let changed = false
 
-  for (const key of Object.keys(privacyFields) as (keyof typeof privacyFields)[]) {
+  if (!saved || event.newValue === null) return stopSharing()
+
+  for (const key of sharingKeys) {
     if (saved[key] || (!prefs[key] && !previous[key])) continue
     prefs[key] = false
     privacyFields[key].checked = false

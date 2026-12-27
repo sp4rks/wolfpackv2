@@ -386,6 +386,56 @@ describe("game chat reports", () => {
   });
 });
 
+test('Vy retries transient failures while active and caches definitive misses', async () => {
+  const { climbSpeedLookup } = await import('../src/client/climb-speed.ts')
+  const { fetch, setTimeout, clearTimeout } = globalThis
+  const timers = new Map<number, { run: () => void; delay: number }>()
+  let id = 0
+  let available = false
+  const lookup = climbSpeedLookup(() => {})
+
+  try {
+    globalThis.setTimeout = ((run: () => void, delay: number) => {
+      timers.set(++id, { run, delay })
+
+      return id
+    }) as unknown as typeof setTimeout
+    globalThis.clearTimeout = ((key: number) => timers.delete(key)) as unknown as typeof clearTimeout
+    globalThis.fetch = (async (url: string) => {
+      if (url.endsWith('unknown')) return Response.json({ normalKph: null, wepKph: null })
+
+      return available ? Response.json({ normalKph: 240, wepKph: 255 }) : new Response(null, { status: 503 })
+    }) as typeof fetch
+    lookup.setActive(['bf-109f-4'])
+
+    const delays = [2000, 4000, 8000, 16000, 32000, 60000, 60000]
+
+    for (const [index, delay] of delays.entries()) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      lookup.setActive(['bf-109f-4'])
+      expect(timers.size).toBe(1)
+      const [key, retry] = [...timers][0]!
+
+      expect(retry.delay).toBe(delay)
+      timers.delete(key)
+      available = index === delays.length - 1
+      retry.run()
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    expect(lookup.get('bf-109f-4')).toMatchObject({ normalKph: 240, wepKph: 255 })
+    available = false
+    lookup.setActive(['another'])
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    lookup.setActive(['unknown'])
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    expect([...timers.values()].map(t => t.delay)).toEqual([300_000])
+    lookup.setActive([])
+    expect(timers.size).toBe(0)
+  } finally {
+    Object.assign(globalThis, { fetch, setTimeout, clearTimeout })
+  }
+})
+
 test("Vy comparison and compass fallback are truthful", async () => {
   const { iasComparison } = await import("../src/client/climb-speed.ts");
   expect(iasComparison(230, 100, { normalKph: 230, wepKph: 240 })?.description).toContain("100%");
@@ -404,6 +454,116 @@ test("Vy comparison and compass fallback are truthful", async () => {
   expect(normalizeTelemetry({ valid: true, "IAS, km/h": 1 }, { valid: true, compass1: 0 })?.headingDeg).toBe(0);
   expect(normalizeTelemetry({ valid: true, "IAS, km/h": 1 }, { valid: true, compass1: -90 })?.headingDeg).toBe(270);
 });
+
+test('public profile lookup paces a burst, promotes the selected player and admits new names after 100', async () => {
+  const { statsLookup } = await import('../src/client/player-stats.ts')
+  const { jest } = await import('bun:test')
+  const original = globalThis.fetch
+  const requests: { name: string; at: number }[] = []
+  const result = { updated: '2026-10-12', modes: [{ mode: 'r', battles: 22, killsPerBattle: 1, airKd: 2 }] }
+  const lookup = statsLookup(() => {})
+
+  jest.useFakeTimers()
+  globalThis.fetch = (async (_url, options) => {
+    requests.push({ name: JSON.parse(String(options?.body)).nickname, at: performance.now() })
+
+    return Response.json(result)
+  }) as typeof fetch
+  try {
+    for (let i = 1; i <= 22; i++) lookup.add('PilotName' + i)
+    lookup.add('=TAG= PILOTNAME22')
+    lookup.add('PilotName22@live')
+    lookup.select('pilotname22')
+    await jest.advanceTimersByTimeAsync(90_000)
+    expect(requests.map(r => r.name).slice(0, 2)).toEqual(['PilotName1', 'PilotName22'])
+    expect(requests).toHaveLength(23)
+    expect(requests[19]!.at - requests[0]!.at).toBeGreaterThan(60_000)
+    expect(lookup.get('=TAG= PILOTNAME22')).toEqual(result)
+    expect(lookup.get('PilotName22@psn')).toBeUndefined()
+
+    for (let i = 23; i <= 123; i++) lookup.add('PilotName' + i)
+    lookup.select('PilotName123')
+    await jest.advanceTimersByTimeAsync(4000)
+    expect(requests.at(-1)?.name).toBe('PilotName123')
+    expect(lookup.get('PilotName1')).toBeUndefined()
+    expect(lookup.get('PilotName23')).toBeUndefined()
+    lookup.clear()
+    lookup.select('PilotName123')
+    await jest.advanceTimersByTimeAsync(90_000)
+    expect(requests).toHaveLength(25)
+  } finally {
+    lookup.clear()
+    globalThis.fetch = original
+    jest.useRealTimers()
+  }
+})
+
+test('public profile lookup backs off on limits and retries transient failures only once', async () => {
+  const { statsLookup } = await import('../src/client/player-stats.ts')
+  const { jest } = await import('bun:test')
+  const original = globalThis.fetch
+  const names: string[] = []
+  const lookup = statsLookup(() => {})
+
+  jest.useFakeTimers()
+  globalThis.fetch = (async (_url, options) => {
+    const name = JSON.parse(String(options?.body)).nickname
+
+    names.push(name)
+    if (names.length === 1) return new Response(null, { status: 429 })
+    if (name === 'Limited') return Response.json({ updated: null, modes: [] })
+
+    return Response.json({ retryable: name !== 'Private' }, { status: 503 })
+  }) as typeof fetch
+  try {
+    lookup.add('Limited')
+    lookup.add('Offline')
+    lookup.add('Private')
+    await jest.advanceTimersByTimeAsync(59_999)
+    expect(names).toEqual(['Limited'])
+    expect(lookup.get('LIMITED')).toBe('unavailable')
+    await jest.advanceTimersByTimeAsync(120_000)
+    expect(names).toEqual(['Limited', 'Limited', 'Offline', 'Private', 'Offline'])
+    expect(lookup.get('Limited')).toEqual({ updated: null, modes: [] })
+    expect(lookup.get('Offline')).toBe('unavailable')
+    lookup.select('Offline')
+    await jest.advanceTimersByTimeAsync(10_000)
+    expect(names.filter(name => name === 'Offline')).toHaveLength(2)
+    lookup.select('Offline')
+    lookup.select('Offline')
+    await jest.advanceTimersByTimeAsync(60_000)
+    expect(names.filter(name => name === 'Offline')).toHaveLength(3)
+    lookup.add('Cancel')
+    await jest.advanceTimersByTimeAsync(1)
+    lookup.clear()
+    await jest.advanceTimersByTimeAsync(120_000)
+    expect(names.filter(name => name === 'Cancel')).toHaveLength(1)
+  } finally {
+    lookup.clear()
+    globalThis.fetch = original
+    jest.useRealTimers()
+  }
+})
+
+test('public profile requires three known zeros and rejects impossible calendar dates', async () => {
+  const { publicStats } = await import('../src/shared/player-stats.ts')
+  const zero = { mission: 0 }
+  const valid = { mission: 200, kb_pvp_air: 0 }
+
+  for (const unknown of [undefined, null, {}, { mission: '1743' }, { mission: -1 }, { mission: 1.5 }]) {
+    expect(publicStats({ stats: { nick: 'Ace', a: unknown, r: zero, s: zero } }, 'Ace')).toBeNull()
+  }
+  expect(publicStats({ stats: { nick: 'Ace' } }, 'Ace')).toBeNull()
+  expect(publicStats({ stats: { nick: 'Ace', a: zero, r: zero, s: zero } }, 'Ace')).toEqual({ updated: null, modes: [] })
+
+  for (const last_stat of ['2026-02-29', '2026-04-31 00:00:00', '2026-13-01', '2026-00-01', 'not a date']) {
+    expect(publicStats({ stats: { nick: 'Ace', last_stat, r: valid } }, 'Ace')).toEqual({
+      updated: null, modes: [{ mode: 'r', battles: 200, killsPerBattle: 0, airKd: null }],
+    })
+  }
+  expect(publicStats({ stats: { nick: 'Ace', last_stat: '2024-02-29 00:00:00', r: valid } }, 'Ace')?.updated)
+    .toBe('2024-02-29')
+})
 
 test("public profile normalization and heuristic metrics", async () => {
   const { nickname, publicStats } = await import("../src/shared/player-stats.ts");
@@ -454,13 +614,28 @@ test("player stats endpoint forwards only a bounded nickname and honors provider
     expect(seen.at(-1)?.url).toBe("https://www.thunderskill.com/en/stat/Ace%20Pilot%40live%23123/export/json");
     noMissions = true;
     expect(await (await playerStats(request('{"nickname":"Ace_1"}'), env, url)).json()).toEqual({ updated: "2026-11-20", modes: [] });
-    status = 403; expect((await playerStats(request('{"nickname":"Ace_1"}'), env, url)).status).toBe(503);
+    status = 429
+    expect((await playerStats(request('{"nickname":"Ace_1"}'), env, url)).status).toBe(429)
+    status = 503
+    expect(await (await playerStats(request('{"nickname":"Ace_1"}'), env, url)).json()).toMatchObject({ retryable: true })
+    status = 403
+    const privateResponse = await playerStats(request('{"nickname":"Ace_1"}'), env, url)
+
+    expect(privateResponse.status).toBe(503)
+    expect(await privateResponse.json()).toMatchObject({ retryable: false })
     status = 404; expect((await playerStats(request('{"nickname":"Ace_1"}'), env, url)).status).toBe(503);
     status = 302;
     const beforeRedirect = seen.length;
     expect((await playerStats(request('{"nickname":"Ace_1"}'), env, url)).status).toBe(503);
     expect(seen).toHaveLength(beforeRedirect + 1);
     expect(seen.at(-1)?.init?.redirect).toBe("manual");
+    for (const stats of [{ nick: 'Ace_1' }, { nick: 'Ace_1', r: { mission: '1743' } }]) {
+      globalThis.fetch = (async () => Response.json({ stats })) as typeof fetch
+      const malformed = await playerStats(request('{"nickname":"Ace_1"}'), env, url)
+
+      expect(malformed.status).toBe(503)
+      expect(await malformed.json()).toMatchObject({ retryable: false })
+    }
     const limited = { PLAYER_STATS_LIMIT: { limit: async () => ({ success: false }) } } as any;
     expect((await playerStats(request('{"nickname":"Ace_1"}'), limited, url)).status).toBe(429);
   } finally { globalThis.fetch = originalFetch; }

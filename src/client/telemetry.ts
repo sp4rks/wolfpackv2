@@ -1,11 +1,11 @@
-import { aircraftId, reading, record } from "../shared/protocol.ts";
+import { aircraftId, reading, record, SAMPLE_LIFETIME_MS } from '../shared/protocol.ts'
 import type { Telemetry } from "../shared/protocol.ts";
 
 export const GAME_ORIGIN = "http://127.0.0.1:8111";
 export const POLL_MS = 2_000;
 
 export type FeedUpdate =
-  | { status: "live"; sample: Telemetry }
+  | { status: 'live'; sample: Telemetry; startedAt: number; startedWallAt: number }
   | { status: "waiting" | "denied" | "unreachable"; sample: null };
 
 export function normalizeTelemetry(stateValue: unknown, indicatorsValue: unknown): Telemetry | null {
@@ -63,25 +63,34 @@ async function permissionDenied(): Promise<boolean> {
 }
 
 // The dashboard starts polling on page load and aborts it on reconnect.
-export function watchTelemetry(onUpdate: (update: FeedUpdate) => void): () => void {
+export function watchTelemetry(onUpdate: (update: FeedUpdate) => void, allowPrompt = true): () => void {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let first = true;
   const poll = async (): Promise<void> => {
-    let update: FeedUpdate;
+    const startedAt = performance.now()
+    const startedWallAt = Date.now()
+    let update: FeedUpdate
+    let delay = POLL_MS
+
     try {
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(first ? 30_000 : 3_000)]);
-      const sample = await readTelemetry(signal);
-      update = sample ? { status: "live", sample } : { status: "waiting", sample: null };
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(allowPrompt ? 30_000 : 3_000)])
+      const sample = await readTelemetry(signal)
+      const elapsed = Math.max(performance.now() - startedAt, Date.now() - startedWallAt)
+
+      // Permission prompts can outlast a sample. Read a fresh pair immediately after access is granted.
+      if (elapsed >= SAMPLE_LIFETIME_MS) delay = 0
+      update = sample && elapsed < SAMPLE_LIFETIME_MS
+        ? { status: 'live', sample, startedAt, startedWallAt }
+        : { status: 'waiting', sample: null }
     } catch {
       if (stop.signal.aborted) return;
       const denied = await permissionDenied();
       update = { status: denied ? "denied" : "unreachable", sample: null };
     }
     if (stop.signal.aborted) return;
-    first = false;
+    allowPrompt = false
     onUpdate(update);
-    if (!stop.signal.aborted && update.status !== "denied") timer = setTimeout(poll, POLL_MS);
+    if (!stop.signal.aborted && update.status !== 'denied') timer = setTimeout(poll, delay)
   };
   void poll();
   return () => {

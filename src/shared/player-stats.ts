@@ -13,17 +13,37 @@ export function nickname(value: string): string | null {
       base !== base.trim() || /^player[\s_.-]*\d+$/iu.test(base)) return null;
   return name;
 }
+// Preserve the provider's date without converting its time zone. Reject dates normalized into another month.
+function snapshotDate(value: unknown): string | null {
+  const date = typeof value === 'string' ? /^(\d{4}-\d{2}-\d{2})(?:$|[ T])/.exec(value)?.[1] : undefined
+
+  if (!date) return null
+  const parsed = new Date(date + 'T00:00:00Z')
+
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().startsWith(date) ? date : null
+}
+
+// Keep usable mode rows, but a claim of no battles needs an explicit zero in every mode.
 export function publicStats(value: unknown, name: string): PublicStats | null {
-  const stats = record(record(value)?.stats);
-  if (!stats || typeof stats.nick !== "string" || stats.nick.toLowerCase() !== name.toLowerCase()) return null;
-  const updated = typeof stats.last_stat === "string" && /^\d{4}-\d{2}-\d{2}(?:\b|$)/.test(stats.last_stat) ? stats.last_stat.slice(0, 10) : null;
-  const modes: PublicMode[] = [];
-  for (const mode of ["a", "r", "s"] as const) {
-    const source = record(stats[mode]);
-    const battles = source?.mission;
-    if (typeof battles !== "number" || !Number.isSafeInteger(battles) || battles <= 0) continue;
-    const metric = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
-    modes.push({ mode, battles, killsPerBattle: metric(source?.kb_pvp_air), airKd: metric(source?.kd_pvp_air) });
+  const stats = record(record(value)?.stats)
+
+  if (!stats || typeof stats.nick !== 'string' || stats.nick.toLowerCase() !== name.toLowerCase()) return null
+  const modes: PublicMode[] = []
+  let allZero = true
+
+  for (const mode of ['a', 'r', 's'] as const) {
+    const source = record(stats[mode])
+    const battles = source?.mission
+
+    if (battles === 0) continue
+    allZero = false
+    if (typeof battles !== 'number' || !Number.isSafeInteger(battles) || battles < 0) continue
+    // An absent ratio must stay distinct from a verified zero.
+    const metric = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
+
+    modes.push({ mode, battles, killsPerBattle: metric(source?.kb_pvp_air), airKd: metric(source?.kd_pvp_air) })
   }
-  return { updated, modes };
+  if (!modes.length && !allZero) return null
+
+  return { updated: snapshotDate(stats.last_stat), modes }
 }

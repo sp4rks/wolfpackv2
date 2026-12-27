@@ -42,15 +42,18 @@
       </div><span id="connection-announcement" class="visually-hidden" role="status" aria-live="polite"></span>
     </aside>
     <main id="main" class="page">
-      <h1>
-        <img class="skin-wings" width="78" height="28" alt="" hidden>
-        <svg viewBox="0 0 78 28" aria-hidden="true">
-          <path d="M1 4h25l-2 4H5Zm6 6h17l-.1 4H11Zm6 6h11l1.5 4H17ZM77 4H52l2 4h19Zm-6 6H54l.1 4H67Zm-6 6H54l-1.5 4H61Z"/>
-          <circle cx="39" cy="13" r="12" fill="none" stroke="currentColor" stroke-width="2"/>
-          <path d="M39 4.5 41.4 10l6 .6-4.5 4 1.4 6-5.3-3.1-5.3 3.1 1.4-6-4.5-4 6-.6Z"/>
-        </svg>
-        Flight overview
-      </h1>
+      <header class="page-heading">
+        <h1>
+          <img class="skin-wings" width="78" height="28" alt="" hidden>
+          <svg viewBox="0 0 78 28" aria-hidden="true">
+            <path d="M1 4h25l-2 4H5Zm6 6h17l-.1 4H11Zm6 6h11l1.5 4H17ZM77 4H52l2 4h19Zm-6 6H54l.1 4H67Zm-6 6H54l-1.5 4H61Z"/>
+            <circle cx="39" cy="13" r="12" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M39 4.5 41.4 10l6 .6-4.5 4 1.4 6-5.3-3.1-5.3 3.1 1.4-6-4.5-4 6-.6Z"/>
+          </svg>
+          Flight overview
+        </h1>
+        <p id="storage-warning" class="storage-warning" role="alert" hidden></p>
+      </header>
       <section class="squad panel" data-panel="squad" aria-labelledby="squad-title">
           <div class="section-head"><h2 id="squad-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 7 13l5-2 5 2ZM5 12 1 21l4-2 4 2Zm14 0-4 9 4-2 4 2Z"/></svg>Squad</h2><span class="count" id="kill-count" role="status" aria-label="Squad kills unavailable">— KILLS</span></div>
           <div class="table-wrap">
@@ -120,7 +123,6 @@
             aria-label="Local War Thunder operating map." id="map"
           >
             <div id="live-map-frame" hidden>
-              <div class="map-image-viewport"><img id="live-map" alt="War Thunder operating map" hidden></div>
               <div class="map-overlay">
                 <div id="map-metadata" hidden><span id="map-name"></span><span aria-hidden="true"> · </span><span id="map-area"></span></div>
                 <span class="map-scale" role="img" aria-label="North">
@@ -130,7 +132,10 @@
                   </svg>
                 </span>
               </div>
-              <div id="live-contacts" aria-hidden="true"></div>
+              <div class="map-plot">
+                <div class="map-image-viewport"><img id="live-map" alt="War Thunder operating map" hidden></div>
+                <div id="live-contacts" aria-hidden="true"></div>
+              </div>
             </div>
             <div id="aircraft-prints">
               <div id="aircraft-print"></div>
@@ -211,10 +216,12 @@
           </button>
         </div>
         <div class="dialog-body">
+          <p class="storage-warning" role="alert" hidden></p>
           <section id="configuration">
             <h3>Configuration</h3>
             <p class="help">
-              Preferences stay in this browser. Game access starts automatically; joining a squad is separate.
+              <span data-persistent>Preferences stay in this browser.</span>
+              Game access starts automatically; joining a squad is separate.
             </p>
             <label
               >Player name<input
@@ -262,7 +269,7 @@
                 Japan
               </label>
             </fieldset>
-            <small id="settings-skin-help">Applies and saves immediately.</small>
+            <small id="settings-skin-help">Applies<span data-persistent> and saves</span> immediately.</small>
             <label class="sharing-preference"><input type="checkbox" name="playerStats"> Look up public player stats
               <small>On by default. New locally observed target nicknames are sent via Wolf Pack to ThunderSkill; squad-only sightings are not looked up. Chat text, reporter, position, squad and telemetry are not sent. Turn off to stop lookups and clear results. These are apparent targets, not verified enemies.</small>
             </label>
